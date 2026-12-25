@@ -1,0 +1,885 @@
+"use strict";
+
+import { createClient } from "@supabase/supabase-js";
+
+const LEGACY_STORAGE_KEY = "river-nlh-hands-v1";
+const SUITS = { s: "♠", h: "♥", d: "♦", c: "♣" };
+const state = {
+  hands: [],
+  localHands: loadHands(),
+  selected: null,
+  replayPlayers: [],
+  selectedActionIndex: -1,
+  supabase: null,
+  user: null,
+  group: null,
+  profiles: [],
+  handsChannel: null,
+  authSubscription: null,
+  authMode: "signin",
+  workspaceLoading: false,
+  toastTimer: null
+};
+const elements = {
+  authScreen: document.querySelector("#auth-screen"),
+  authForm: document.querySelector("#auth-form"),
+  authTitle: document.querySelector("#auth-title"),
+  authSubmit: document.querySelector("#auth-submit"),
+  authToggle: document.querySelector("#auth-toggle"),
+  authMessage: document.querySelector("#auth-message"),
+  displayNameField: document.querySelector("#display-name-field"),
+  displayName: document.querySelector("#display-name"),
+  accountEmail: document.querySelector("#account-email"),
+  accountPassword: document.querySelector("#account-password"),
+  configWarning: document.querySelector("#config-warning"),
+  groupScreen: document.querySelector("#group-screen"),
+  createGroupForm: document.querySelector("#create-group-form"),
+  groupName: document.querySelector("#group-name"),
+  joinGroupForm: document.querySelector("#join-group-form"),
+  groupCode: document.querySelector("#group-code"),
+  groupMessage: document.querySelector("#group-message"),
+  groupSignout: document.querySelector("#group-signout"),
+  appShell: document.querySelector("#app-shell"),
+  groupLabel: document.querySelector("#group-label"),
+  invite: document.querySelector("#invite-button"),
+  profileFilter: document.querySelector("#profile-filter"),
+  accountAvatar: document.querySelector("#account-avatar"),
+  signout: document.querySelector("#signout-button"),
+  migrate: document.querySelector("#migrate-button"),
+  totalProfit: document.querySelector("#total-profit"),
+  totalHands: document.querySelector("#total-hands"),
+  averageProfit: document.querySelector("#average-profit"),
+  chartTotal: document.querySelector("#chart-total"),
+  handCount: document.querySelector("#hand-count"),
+  showingCount: document.querySelector("#showing-count"),
+  handsBody: document.querySelector("#hands-body"),
+  emptyState: document.querySelector("#empty-state"),
+  search: document.querySelector("#search-input"),
+  sort: document.querySelector("#sort-select"),
+  file: document.querySelector("#file-input"),
+  clear: document.querySelector("#clear-button"),
+  dialog: document.querySelector("#hand-dialog"),
+  dialogContent: document.querySelector("#dialog-content"),
+  toast: document.querySelector("#toast")
+};
+
+function loadHands() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LEGACY_STORAGE_KEY) || "[]");
+    return Array.isArray(saved)
+      ? saved.filter(hand => hand && hand.id && hand.board && typeof hand.board === "object" && Array.isArray(hand.boardCards))
+      : [];
+  } catch (error) {
+    console.error("No se pudieron leer las manos guardadas.", error);
+    return [];
+  }
+}
+
+function setMessage(element, message, isError = false) {
+  element.textContent = message;
+  element.classList.toggle("error", isError);
+}
+
+function showAccountScreen(screen) {
+  elements.authScreen.hidden = screen !== "auth";
+  elements.groupScreen.hidden = screen !== "group";
+  elements.appShell.hidden = screen !== "app";
+}
+
+function profileName(userId) {
+  return state.profiles.find(profile => profile.id === userId)?.display_name || "Miembro";
+}
+
+async function fetchGroupHands() {
+  const { data, error } = await state.supabase
+    .from("hands")
+    .select("hand_key, owner_id, payload")
+    .eq("group_id", state.group.id)
+    .order("created_at", { ascending: false });
+  if (error) throw error;
+  state.hands = data.map(row => ({
+    ...row.payload,
+    id: row.hand_key,
+    ownerId: row.owner_id,
+    ownerName: profileName(row.owner_id)
+  }));
+}
+
+async function fetchGroupProfiles() {
+  const { data: members, error: membersError } = await state.supabase
+    .from("group_members")
+    .select("user_id")
+    .eq("group_id", state.group.id);
+  if (membersError) throw membersError;
+  const { data: profiles, error: profilesError } = await state.supabase
+    .from("profiles")
+    .select("id, display_name")
+    .in("id", members.map(member => member.user_id));
+  if (profilesError) throw profilesError;
+  const selectedProfile = elements.profileFilter.value;
+  state.profiles = profiles;
+  elements.profileFilter.innerHTML = `<option value="all">Todos los perfiles</option>${profiles
+    .map(profile => `<option value="${escapeHtml(profile.id)}">${escapeHtml(profile.display_name)}</option>`)
+    .join("")}`;
+  if (profiles.some(profile => profile.id === selectedProfile)) elements.profileFilter.value = selectedProfile;
+}
+
+async function refreshGroupData() {
+  await fetchGroupProfiles();
+  await fetchGroupHands();
+  render();
+}
+
+function subscribeToGroup() {
+  if (state.handsChannel) void state.supabase.removeChannel(state.handsChannel);
+  state.handsChannel = state.supabase
+    .channel(`group-${state.group.id}`)
+    .on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "hands",
+      filter: `group_id=eq.${state.group.id}`
+    }, () => {
+      fetchGroupHands().then(render).catch(error => {
+        console.error("No se pudieron actualizar las manos del grupo.", error);
+        showToast("No se pudieron actualizar las manos compartidas.");
+      });
+    })
+    .on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "group_members",
+      filter: `group_id=eq.${state.group.id}`
+    }, () => {
+      refreshGroupData().catch(error => {
+        console.error("No se pudieron actualizar los perfiles del grupo.", error);
+        showToast("No se pudieron actualizar los perfiles compartidos.");
+      });
+    })
+    .subscribe(status => {
+      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+        console.error(`La sincronización en vivo falló: ${status}.`);
+        showToast("La sincronización en vivo no está disponible. Recargá la página para actualizar.");
+      }
+    });
+}
+
+async function initializeWorkspace(session) {
+  if (state.workspaceLoading || (state.group && state.user?.id === session.user.id)) return;
+  state.workspaceLoading = true;
+  state.user = session.user;
+  showAccountScreen("group");
+  setMessage(elements.groupMessage, "Cargando tu grupo…");
+  try {
+    const { data: memberships, error: membershipsError } = await state.supabase
+      .from("group_members")
+      .select("group_id")
+      .eq("user_id", state.user.id);
+    if (membershipsError) throw membershipsError;
+    if (!memberships.length) {
+      state.group = null;
+      state.profiles = [];
+      state.hands = [];
+      setMessage(elements.groupMessage, "");
+      return;
+    }
+
+    const { data: group, error: groupError } = await state.supabase
+      .from("groups")
+      .select("id, name, invite_code")
+      .eq("id", memberships[0].group_id)
+      .single();
+    if (groupError) throw groupError;
+    state.group = group;
+
+    await fetchGroupProfiles();
+    await fetchGroupHands();
+    elements.groupLabel.textContent = group.name;
+    elements.accountAvatar.textContent = (profileName(state.user.id)[0] || "R").toUpperCase();
+    elements.migrate.hidden = state.localHands.length === 0;
+    elements.migrate.textContent = `Sincronizar ${state.localHands.length} manos locales`;
+    subscribeToGroup();
+    setMessage(elements.groupMessage, "");
+    showAccountScreen("app");
+    render();
+  } catch (error) {
+    console.error("No se pudo cargar el grupo compartido.", error);
+    setMessage(elements.groupMessage, error.message || "No se pudo cargar el grupo.", true);
+    showAccountScreen("group");
+  } finally {
+    state.workspaceLoading = false;
+  }
+}
+
+async function initializeApp() {
+  const url = import.meta.env.VITE_SUPABASE_URL;
+  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+  if (!url || !anonKey) {
+    showAccountScreen("auth");
+    elements.authForm.hidden = true;
+    elements.authToggle.hidden = true;
+    elements.configWarning.hidden = false;
+    setMessage(elements.authMessage, "River necesita conectarse con Supabase antes de iniciar sesión.", true);
+    return;
+  }
+
+  state.supabase = createClient(url, anonKey);
+  const { data, error } = await state.supabase.auth.getSession();
+  if (error) {
+    console.error("No se pudo restaurar la sesión.", error);
+    showAccountScreen("auth");
+    setMessage(elements.authMessage, "No se pudo restaurar tu sesión. Volvé a iniciar sesión.", true);
+    return;
+  }
+  const { data: authListener } = state.supabase.auth.onAuthStateChange((event, session) => {
+    if (event === "SIGNED_OUT") {
+      if (state.handsChannel) {
+        void state.supabase.removeChannel(state.handsChannel);
+        state.handsChannel = null;
+      }
+      state.user = null;
+      state.group = null;
+      state.profiles = [];
+      state.hands = [];
+      showAccountScreen("auth");
+      return;
+    }
+    if (session) setTimeout(() => initializeWorkspace(session), 0);
+  });
+  state.authSubscription = authListener.subscription;
+  if (data.session) await initializeWorkspace(data.session);
+  else showAccountScreen("auth");
+}
+
+async function uploadHands(hands) {
+  if (!hands.length) return;
+  const rows = hands.map(hand => ({
+    group_id: state.group.id,
+    owner_id: state.user.id,
+    hand_key: hand.id,
+    payload: hand
+  }));
+  const { error } = await state.supabase
+    .from("hands")
+    .upsert(rows, { onConflict: "group_id,hand_key", ignoreDuplicates: true });
+  if (error) throw error;
+  await fetchGroupHands();
+  render();
+}
+
+async function signOut() {
+  const { error } = await state.supabase.auth.signOut();
+  if (error) {
+    console.error("No se pudo cerrar la sesión.", error);
+    showToast("No se pudo cerrar la sesión.");
+  }
+}
+
+async function migrateLocalHands() {
+  if (!state.localHands.length) return;
+  elements.migrate.disabled = true;
+  try {
+    await uploadHands(state.localHands);
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
+    const migratedCount = state.localHands.length;
+    state.localHands = [];
+    elements.migrate.hidden = true;
+    showToast(`${migratedCount} manos locales sincronizadas con el grupo.`);
+  } catch (error) {
+    console.error("No se pudieron sincronizar las manos locales.", error);
+    showToast(error.message || "No se pudieron sincronizar las manos locales.");
+  } finally {
+    elements.migrate.disabled = false;
+  }
+}
+
+elements.authToggle.addEventListener("click", () => {
+  state.authMode = state.authMode === "signin" ? "signup" : "signin";
+  const isSignup = state.authMode === "signup";
+  elements.authTitle.textContent = isSignup ? "Creá tu perfil" : "Entrá a River";
+  elements.authSubmit.textContent = isSignup ? "Crear cuenta" : "Iniciar sesión";
+  elements.authToggle.textContent = isSignup ? "¿Ya tenés cuenta? Iniciar sesión" : "¿No tenés cuenta? Crear una";
+  elements.displayNameField.hidden = !isSignup;
+  elements.displayName.required = isSignup;
+  elements.accountPassword.autocomplete = isSignup ? "new-password" : "current-password";
+  setMessage(elements.authMessage, "");
+});
+
+elements.authForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  elements.authSubmit.disabled = true;
+  setMessage(elements.authMessage, "");
+  try {
+    const email = elements.accountEmail.value.trim();
+    const password = elements.accountPassword.value;
+    const result = state.authMode === "signup"
+      ? await state.supabase.auth.signUp({
+        email,
+        password,
+        options: { data: { display_name: elements.displayName.value.trim() } }
+      })
+      : await state.supabase.auth.signInWithPassword({ email, password });
+    if (result.error) throw result.error;
+    if (state.authMode === "signup" && !result.data.session) {
+      setMessage(elements.authMessage, "Cuenta creada. Revisá tu email para confirmarla y después iniciá sesión.");
+    } else if (state.authMode === "signin") {
+      setMessage(elements.authMessage, "Sesión iniciada. Cargando el grupo…");
+    }
+  } catch (error) {
+    console.error("Falló la autenticación.", error);
+    setMessage(elements.authMessage, error.message || "No se pudo completar el acceso.", true);
+  } finally {
+    elements.authSubmit.disabled = false;
+  }
+});
+
+elements.createGroupForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = elements.createGroupForm.querySelector("button[type=submit]");
+  button.disabled = true;
+  setMessage(elements.groupMessage, "");
+  try {
+    const { error } = await state.supabase.rpc("create_group", { group_name: elements.groupName.value.trim() });
+    if (error) throw error;
+    await initializeWorkspace({ user: state.user });
+  } catch (error) {
+    console.error("No se pudo crear el grupo.", error);
+    setMessage(elements.groupMessage, error.message || "No se pudo crear el grupo.", true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+elements.joinGroupForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = elements.joinGroupForm.querySelector("button[type=submit]");
+  button.disabled = true;
+  setMessage(elements.groupMessage, "");
+  try {
+    const { error } = await state.supabase.rpc("join_group", { group_invite_code: elements.groupCode.value.trim() });
+    if (error) throw error;
+    await initializeWorkspace({ user: state.user });
+  } catch (error) {
+    console.error("No se pudo unir al grupo.", error);
+    setMessage(elements.groupMessage, error.message || "No se pudo unir al grupo.", true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+elements.invite.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(state.group.invite_code);
+    showToast("Código de invitación copiado.");
+  } catch (error) {
+    console.error("No se pudo copiar el código de invitación.", error);
+    showToast(`Compartí este código con tu amigo: ${state.group.invite_code}`);
+  }
+});
+elements.profileFilter.addEventListener("change", render);
+elements.signout.addEventListener("click", signOut);
+elements.groupSignout.addEventListener("click", signOut);
+elements.migrate.addEventListener("click", migrateLocalHands);
+elements.clear.addEventListener("click", async () => {
+  if (!state.user || !state.group || !confirm("¿Eliminar todas las manos subidas por tu perfil? Las manos de los demás miembros quedan intactas.")) return;
+  elements.clear.disabled = true;
+  try {
+    const { error } = await state.supabase
+      .from("hands")
+      .delete()
+      .eq("group_id", state.group.id)
+      .eq("owner_id", state.user.id);
+    if (error) throw error;
+    await fetchGroupHands();
+    render();
+  } catch (error) {
+    console.error("No se pudieron eliminar tus manos.", error);
+    showToast(error.message || "No se pudieron eliminar tus manos.");
+  } finally {
+    elements.clear.disabled = false;
+  }
+});
+
+function money(value, currency) {
+  if (value === null || !Number.isFinite(value)) return "—";
+  const mark = currency || "$";
+  return `${value < 0 ? "−" : ""}${mark}${Math.abs(value).toFixed(2)}`;
+}
+
+function parseAmount(text) {
+  const match = String(text).replace(/,/g, ".").match(/(?:[$€£]\s*)?(\d+(?:\.\d+)?)/);
+  return match ? Number(match[1]) : null;
+}
+
+function cleanPlayer(value) {
+  return value.trim().replace(/^["']|["']$/g, "");
+}
+
+function parseCards(text) {
+  return (text.match(/(?:10|[2-9TJQKA])[shdc]/gi) || []).map(card => card[0].toUpperCase() === "1" ? `T${card.slice(-1).toLowerCase()}` : `${card.slice(0, -1).toUpperCase()}${card.slice(-1).toLowerCase()}`);
+}
+
+function handBlocks(text) {
+  const starts = [...text.matchAll(/(?:Poker Hand|Hand)\s*#/gi)].map(match => match.index);
+  if (!starts.length) return [];
+  return starts.map((start, index) => text.slice(start, starts[index + 1] ?? text.length).trim()).filter(Boolean);
+}
+
+function parseHand(block) {
+  const firstLine = block.split(/\r?\n/, 1)[0].trim();
+  const id = firstLine.match(/(?:Poker Hand|Hand)\s*#\s*([^:\s]+)/i)?.[1] || firstLine;
+  const dateMatch = firstLine.match(/-\s*(\d{4}[/-]\d{2}[/-]\d{2})\s+(\d{2}:\d{2}:\d{2})/);
+  const date = dateMatch ? new Date(`${dateMatch[1].replace(/\//g, "-")}T${dateMatch[2]}`) : null;
+  const tableMatch = block.match(/Table\s+['"]?([^'"\r\n]+?)['"]?(?:\s+\d+-max|\s+Seat\s+#|\r?\n)/i);
+  const players = [...block.matchAll(/^Seat\s+(\d+):\s+(.+?)\s+\((?:[$€£]\s*)?([\d]+(?:[.,]\d+)?)\s+in chips\)(.*)$/gim)]
+    .map(match => ({
+      seat: Number(match[1]),
+      name: cleanPlayer(match[2]),
+      stack: Number(match[3].replace(",", ".")),
+      position: match[4].match(/\((button|small blind|big blind)\)/i)?.[1] || ""
+    }));
+  const gameMatch = firstLine.match(/:\s*(?:.*?No Limit\s*)?\(([^)]+)\)/i);
+  const stakeText = gameMatch?.[1] || "";
+  const stakeValues = [...stakeText.matchAll(/(?:[$€£]\s*)?(\d+(?:[.,]\d+)?)/g)].map(match => Number(match[1].replace(",", ".")));
+  const currency = stakeText.match(/[$€£]/)?.[0] || "$";
+  const heroMatch = block.match(/Dealt to\s+(.+?)\s+\[([^\]]+)\]/i);
+  const hero = heroMatch ? cleanPlayer(heroMatch[1]) : null;
+  const holeCards = heroMatch ? parseCards(heroMatch[2]) : [];
+  const board = {};
+  for (const street of ["FLOP", "TURN", "RIVER"]) {
+    const pattern = new RegExp(`\\*\\*\\*\\s*${street}\\s*\\*\\*\\*([^\\r\\n]*)`, "i");
+    const match = block.match(pattern);
+    if (match) {
+      const groups = [...match[1].matchAll(/\[([^\]]+)\]/g)];
+      const cards = street === "FLOP" ? groups[0]?.[1] : groups[groups.length - 1]?.[1];
+      board[street.toLowerCase()] = cards ? parseCards(cards) : [];
+    }
+  }
+  const boardCards = [...(board.flop || []), ...(board.turn || []), ...(board.river || [])];
+  const contributions = new Map();
+  const streetContributions = new Map();
+  const collected = new Map();
+  const actions = [];
+  const actionPattern = /^(.+?):\s*(posts\s+(?:the\s+)?(?:small blind|big blind ante|big blind|ante|straddle|dead blind)|calls|bets|raises|collected|shows|mucks|folds|checks|is\s+all-in|is\s+all in)\b(.*)$/i;
+  let street = "Preflop";
+  for (const line of block.split(/\r?\n/)) {
+    const streetMatch = line.match(/\*\*\*\s*(HOLE CARDS|FLOP|TURN|RIVER|SHOW DOWN)\s*\*\*\*/i);
+    if (streetMatch) {
+      street = streetMatch[1].replace("HOLE CARDS", "Preflop").replace("SHOW DOWN", "Showdown");
+      if (["FLOP", "TURN", "RIVER"].includes(street)) streetContributions.clear();
+    }
+    const actionMatch = line.match(actionPattern);
+    if (!actionMatch) continue;
+    const player = cleanPlayer(actionMatch[1]);
+    const verb = actionMatch[2].toLowerCase();
+    const detail = actionMatch[3].trim();
+    const amount = parseAmount(detail);
+    let contribution = 0;
+    if (verb.startsWith("collected") && amount !== null) {
+      collected.set(player, (collected.get(player) || 0) + amount);
+    } else if (verb.startsWith("posts") || ["calls", "bets", "raises"].includes(verb) || verb.startsWith("is ")) {
+      if (amount !== null) {
+        contribution = amount;
+        if (verb === "raises") {
+          const raiseTo = parseAmount(detail.match(/\bto\s+(.+)/i)?.[1] || "");
+          if (raiseTo !== null) contribution = Math.max(0, raiseTo - (streetContributions.get(player) || 0));
+        }
+        contributions.set(player, (contributions.get(player) || 0) + contribution);
+        if (!(verb.startsWith("posts") && /\bante\b/i.test(verb))) {
+          streetContributions.set(player, (streetContributions.get(player) || 0) + contribution);
+        }
+      }
+    }
+    actions.push({
+      street,
+      player,
+      action: `${actionMatch[2]}${detail ? ` ${detail}` : ""}`,
+      amount,
+      contribution,
+      payout: verb.startsWith("collected") ? amount || 0 : 0
+    });
+  }
+  for (const line of block.split(/\r?\n/)) {
+    const summary = line.match(/^Seat\s+\d+:\s+(.+?)\s+(?:collected|won)\s+\(?((?:[$€£]\s*)?\d+(?:[.,]\d+)?)\)?/i);
+    if (!summary) continue;
+    const player = cleanPlayer(summary[1]
+      .replace(/\s+\([^)]*\)/g, "")
+      .replace(/\s+showed\s+\[[^\]]+\].*$/i, "")
+      .replace(/\s+and$/i, ""));
+    const amount = parseAmount(summary[2]);
+    if (amount !== null) {
+      collected.set(player, amount);
+      if (!actions.some(action => action.player === player && action.payout > 0)) {
+        actions.push({ street: "Showdown", player, action: `collected ${summary[2]}`, amount, payout: amount });
+      }
+    }
+  }
+  const returned = block.match(/Uncalled bet\s*\(([^)]+)\)\s*returned to\s+(.+)/i);
+  if (returned) {
+    const returnedAmount = parseAmount(returned[1]);
+    const returnedPlayer = cleanPlayer(returned[2]);
+    if (returnedAmount !== null) contributions.set(returnedPlayer, Math.max(0, (contributions.get(returnedPlayer) || 0) - returnedAmount));
+  }
+  const profit = hero ? (collected.get(hero) || 0) - (contributions.get(hero) || 0) : null;
+  const potMatch = block.match(/Total pot\s+([^|\r\n]+)/i);
+  return {
+    id,
+    date: date && Number.isFinite(date.getTime()) ? date.toISOString() : null,
+    table: tableMatch?.[1]?.trim() || "GGPoker",
+    stakes: stakeValues.length >= 2 ? `${currency}${stakeValues[0].toFixed(2)} / ${currency}${stakeValues[1].toFixed(2)}` : "NLH",
+    bigBlind: stakeValues.length >= 2 ? stakeValues[1] : null,
+    currency,
+    hero,
+    players,
+    holeCards,
+    board,
+    boardCards,
+    profit,
+    pot: parseAmount(potMatch?.[1] || ""),
+    actions
+  };
+}
+
+async function readZip(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let end = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
+  }
+  if (end < 0) throw new Error(`${file.name}: el archivo ZIP está dañado o no es compatible.`);
+  const entries = view.getUint16(end + 10, true);
+  let cursor = view.getUint32(end + 16, true);
+  const texts = [];
+  for (let i = 0; i < entries; i++) {
+    if (view.getUint32(cursor, true) !== 0x02014b50) throw new Error(`${file.name}: no se pudo leer el contenido del ZIP.`);
+    const method = view.getUint16(cursor + 10, true);
+    const compressedSize = view.getUint32(cursor + 20, true);
+    const nameLength = view.getUint16(cursor + 28, true);
+    const extraLength = view.getUint16(cursor + 30, true);
+    const commentLength = view.getUint16(cursor + 32, true);
+    const localOffset = view.getUint32(cursor + 42, true);
+    const name = new TextDecoder().decode(bytes.subarray(cursor + 46, cursor + 46 + nameLength));
+    cursor += 46 + nameLength + extraLength + commentLength;
+    if (!/\.(txt|hh)$/i.test(name) || name.includes("__MACOSX/")) continue;
+    if (view.getUint32(localOffset, true) !== 0x04034b50) throw new Error(`${name}: cabecera de archivo ZIP inválida.`);
+    const localNameLength = view.getUint16(localOffset + 26, true);
+    const localExtraLength = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+    const compressed = bytes.slice(dataStart, dataStart + compressedSize);
+    let data;
+    if (method === 0) data = compressed;
+    else if (method === 8 && typeof DecompressionStream !== "undefined") {
+      const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      data = new Uint8Array(await new Response(stream).arrayBuffer());
+    } else {
+      throw new Error(`${name}: método de compresión ZIP no compatible en este navegador.`);
+    }
+    texts.push(new TextDecoder().decode(data));
+  }
+  return texts;
+}
+
+async function importFiles(files) {
+  if (!files.length) return;
+  const imported = [];
+  let seen = 0;
+  try {
+    for (const file of files) {
+      const contents = /\.zip$/i.test(file.name) ? await readZip(file) : [await file.text()];
+      for (const text of contents) {
+        const blocks = handBlocks(text);
+        seen += blocks.length;
+        imported.push(...blocks.map(parseHand).filter(hand => hand && hand.id));
+      }
+    }
+    if (!seen) {
+      showToast("No encontré manos reconocibles. Verifica que el archivo sea un historial de GGPoker.");
+      return;
+    }
+    const existing = new Set(state.hands.map(hand => hand.id));
+    const unique = imported.filter(hand => {
+      if (existing.has(hand.id)) return false;
+      existing.add(hand.id);
+      return true;
+    });
+    await uploadHands(unique);
+    const duplicates = imported.length - unique.length;
+    showToast(`${unique.length} ${unique.length === 1 ? "mano importada" : "manos importadas"}${duplicates ? ` · ${duplicates} duplicadas omitidas` : ""}.`);
+  } catch (error) {
+    console.error("Falló la importación del historial.", error);
+    showToast(error instanceof Error ? error.message : "No se pudo leer el archivo.");
+  } finally {
+    elements.file.value = "";
+  }
+}
+
+function formatDate(date) {
+  if (!date) return "Fecha desconocida";
+  return new Intl.DateTimeFormat("es-AR", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(date));
+}
+
+function cardMarkup(card, extraClass = "") {
+  if (card === "??") {
+    return `<span class="playing-card${extraClass ? ` ${extraClass}` : ""}" aria-label="Carta oculta">?</span>`;
+  }
+  const rank = card.slice(0, -1);
+  const suit = SUITS[card.slice(-1)];
+  const red = card.endsWith("h") || card.endsWith("d");
+  return `<span class="playing-card${red ? " red" : ""}${extraClass ? ` ${extraClass}` : ""}">${rank}${suit}</span>`;
+}
+
+function boardMarkup(hand, compact = true) {
+  const cards = hand.boardCards || [];
+  if (!cards.length) return `<span class="cards-ellipsis">Sin board</span>`;
+  const visible = compact ? cards.slice(0, 5) : cards;
+  return `<span class="cards">${visible.map(card => cardMarkup(card)).join("")}${compact && cards.length < 5 ? `<span class="cards-ellipsis">${"· ".repeat(5 - cards.length).trim()}</span>` : ""}</span>`;
+}
+
+function getProfileHands() {
+  const profileId = elements.profileFilter.value;
+  return profileId === "all" ? state.hands : state.hands.filter(hand => hand.ownerId === profileId);
+}
+
+function getVisibleHands(profileHands = getProfileHands()) {
+  const query = elements.search.value.trim().toLowerCase();
+  const filtered = profileHands.filter(hand => !query || [hand.id, hand.table, hand.hero, hand.ownerName].some(value => String(value || "").toLowerCase().includes(query)));
+  const sort = elements.sort.value;
+  return filtered.sort((a, b) => {
+    if (sort === "profit-desc") return (b.profit ?? -Infinity) - (a.profit ?? -Infinity);
+    if (sort === "profit-asc") return (a.profit ?? Infinity) - (b.profit ?? Infinity);
+    const dateA = a.date ? new Date(a.date).getTime() : 0;
+    const dateB = b.date ? new Date(b.date).getTime() : 0;
+    return sort === "date-asc" ? dateA - dateB : dateB - dateA;
+  });
+}
+
+function render() {
+  const profileHands = getProfileHands();
+  const validProfits = profileHands.map(hand => hand.profit).filter(Number.isFinite);
+  const total = validProfits.reduce((sum, value) => sum + value, 0);
+  const currency = profileHands[0]?.currency || "$";
+  elements.totalProfit.textContent = money(total, currency);
+  elements.totalProfit.className = `stat-value ${total > 0 ? "profit positive" : total < 0 ? "profit negative" : ""}`;
+  elements.totalHands.textContent = profileHands.length.toLocaleString("es-AR");
+  elements.averageProfit.textContent = money(validProfits.length ? total / validProfits.length : 0, currency);
+  elements.chartTotal.textContent = money(total, currency);
+  renderChart(profileHands);
+  const hands = getVisibleHands(profileHands);
+  elements.handCount.textContent = `${profileHands.length} ${profileHands.length === 1 ? "mano" : "manos"}`;
+  elements.showingCount.textContent = `Mostrando ${hands.length} ${hands.length === 1 ? "mano" : "manos"}`;
+  elements.emptyState.hidden = hands.length > 0;
+  elements.handsBody.innerHTML = hands.map(hand => {
+    const profitClass = hand.profit === null ? "neutral" : hand.profit > 0 ? "positive" : hand.profit < 0 ? "negative" : "neutral";
+    return `<tr data-hand-id="${escapeHtml(hand.id)}" tabindex="0" aria-label="Ver mano ${escapeHtml(hand.id)}">
+      <td><span class="hand-id">#${escapeHtml(hand.id.slice(0, 14))}</span><span class="hand-sub">${escapeHtml(hand.ownerName || "Miembro")} · ${escapeHtml(hand.hero || "Hero no identificado")}</span></td>
+      <td class="date-cell">${escapeHtml(formatDate(hand.date))}</td>
+      <td><div class="table-cell">${escapeHtml(hand.table)}</div><div class="stakes">${escapeHtml(hand.stakes)}</div></td>
+      <td>${boardMarkup(hand)}</td>
+      <td><span class="profit ${profitClass}">${money(hand.profit, hand.currency)}</span></td><td class="row-arrow">›</td>
+    </tr>`;
+  }).join("");
+  elements.clear.hidden = !state.hands.some(hand => hand.ownerId === state.user.id);
+}
+
+function renderChart(hands) {
+  const ordered = hands
+    .filter(hand => Number.isFinite(hand.profit))
+    .sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0));
+  const cumulative = [0];
+  for (const hand of ordered) cumulative.push(cumulative[cumulative.length - 1] + hand.profit);
+  const minimum = Math.min(...cumulative);
+  const maximum = Math.max(...cumulative);
+  const span = maximum - minimum;
+  const points = cumulative.map((value, index) => {
+    const x = cumulative.length === 1 ? 0 : (index / (cumulative.length - 1)) * 250;
+    const y = span === 0 ? 30 : 5 + ((maximum - value) / span) * 44;
+    return [x, y];
+  });
+  const line = points.map(([x, y], index) => `${index ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
+  const fill = `${line} L250 56 L0 56 Z`;
+  document.querySelector("#chart-line").setAttribute("d", line);
+  document.querySelector("#chart-fill").setAttribute("d", fill);
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
+}
+
+function showHand(hand) {
+  state.selected = hand;
+  state.selectedActionIndex = -1;
+  const players = Array.isArray(hand.players) ? [...hand.players] : [];
+  for (const action of hand.actions) {
+    if (!players.some(player => player.name === action.player)) {
+      players.push({ seat: players.length + 1, name: action.player, stack: null, position: "" });
+    }
+  }
+  if (hand.hero && !players.some(player => player.name === hand.hero)) {
+    players.push({ seat: players.length + 1, name: hand.hero, stack: null, position: "" });
+  }
+  state.replayPlayers = players.sort((a, b) => a.seat - b.seat);
+  elements.dialogContent.innerHTML = `
+    <div class="replay-heading">
+      <div><h2 class="dialog-title">Mano #${escapeHtml(hand.id)}</h2><div class="dialog-meta">${escapeHtml(hand.table)} · ${escapeHtml(hand.stakes)} · ${escapeHtml(formatDate(hand.date))}</div></div>
+      <div class="replay-result"><span>Resultado neto${hand.hero ? ` · ${escapeHtml(hand.hero)}` : ""}</span><strong class="profit ${hand.profit > 0 ? "positive" : hand.profit < 0 ? "negative" : "neutral"}">${money(hand.profit, hand.currency)}</strong></div>
+    </div>
+    <div class="replay-layout">
+      <section class="replay-stage" aria-label="Mesa de poker">
+        <div class="poker-table">
+          <div class="table-rail"><div class="replay-pot" id="replay-pot"></div><div class="replay-board" id="board-view"></div><div class="replay-chips" id="replay-chips" aria-live="polite"></div><div class="replay-seats" id="replay-seats"></div></div>
+        </div>
+        <div class="replay-now"><span class="replay-street" id="replay-street"></span><span id="replay-current"></span></div>
+      </section>
+      <aside class="replay-sidebar" aria-label="Controles y acciones de la mano">
+        <div class="replay-progress"><span id="step-counter"></span><span id="step-street"></span></div>
+        <div class="replay-controls"><button class="replay-button" id="previous-action" type="button">← Anterior</button><button class="replay-button replay-button-next" id="next-action" type="button">Siguiente →</button></div>
+        <div class="replay-action-title">ACCIONES DE LA MANO</div>
+        <div class="replay-history" id="replay-history"></div>
+      </aside>
+    </div>`;
+  document.querySelector("#previous-action").addEventListener("click", () => renderReplayStep(state.selectedActionIndex - 1));
+  document.querySelector("#next-action").addEventListener("click", () => renderReplayStep(state.selectedActionIndex + 1));
+  document.querySelector("#replay-history").addEventListener("click", event => {
+    const action = event.target.closest("[data-action-index]");
+    if (action) renderReplayStep(Number(action.dataset.actionIndex));
+  });
+  document.querySelector("#replay-history").innerHTML = hand.actions.length
+    ? hand.actions.map((item, actionIndex) => `<button type="button" class="replay-action upcoming-action" data-action-index="${actionIndex}">
+        <span class="action-number">${actionIndex + 1}</span><span class="action-detail"><strong>${escapeHtml(item.player)}</strong><span>${escapeHtml(item.action)}</span></span><span class="action-street">${escapeHtml(item.street)}</span>
+      </button>`).join("")
+    : `<div class="replay-no-actions">El historial no incluye acciones para reproducir.</div>`;
+  elements.dialog.addEventListener("keydown", handleReplayKeydown);
+  renderReplayStep(-1);
+  elements.dialog.showModal();
+}
+
+function handleReplayKeydown(event) {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  event.preventDefault();
+  renderReplayStep(state.selectedActionIndex + (event.key === "ArrowRight" ? 1 : -1));
+}
+
+function getActionContribution(action) {
+  return /^(?:posts|calls|bets|raises|is all-in|is all in)\b/i.test(action.action)
+    ? action.contribution ?? action.amount ?? 0
+    : 0;
+}
+
+function getActionPayout(action) {
+  return action.payout ?? (/^collected\b/i.test(action.action) ? action.amount || 0 : 0);
+}
+
+function renderReplayStep(index) {
+  if (!state.selected) return;
+  const hand = state.selected;
+  const actions = hand.actions || [];
+  state.selectedActionIndex = Math.max(-1, Math.min(index, actions.length - 1));
+  const action = actions[state.selectedActionIndex];
+  const street = action?.street || "Preflop";
+  const boardCounts = { Preflop: 0, FLOP: 3, TURN: 4, RIVER: 5, Showdown: 5 };
+  const board = hand.boardCards || [];
+  const visibleCount = Math.min(boardCounts[street] ?? 0, board.length);
+  document.querySelector("#board-view").innerHTML = board.length
+    ? Array.from({ length: 5 }, (_, cardIndex) => cardIndex < visibleCount ? cardMarkup(board[cardIndex]) : cardMarkup("??", "dim")).join("")
+    : `<span class="cards-ellipsis">Board no disponible</span>`;
+  const pot = state.selectedActionIndex === actions.length - 1 && hand.pot !== null
+    ? hand.pot
+    : actions.slice(0, state.selectedActionIndex + 1).reduce((sum, item) => sum + getActionContribution(item), 0);
+  document.querySelector("#replay-pot").textContent = `POZO ${money(pot, hand.currency)}`;
+  const chips = document.querySelector("#replay-chips");
+  const contribution = action ? getActionContribution(action) : 0;
+  if (action && contribution > 0) {
+    const verb = action.action.match(/^(posts|calls|bets|raises|is all-in|is all in)\b/i)?.[1].toLowerCase() || "";
+    const chipType = verb === "raises" ? "raise-chips" : verb === "bets" ? "bet-chips" : verb === "calls" ? "call-chips" : "blind-chips";
+    const chipCount = Math.max(1, Math.min(5, Math.ceil(contribution / (hand.bigBlind || contribution))));
+    const label = verb === "raises" ? "RAISE" : verb === "bets" ? "BET" : verb === "calls" ? "CALL" : "APORTE";
+    chips.innerHTML = `<div class="chip-pile ${chipType}"><span class="chip-stack">${Array.from({ length: chipCount }, () => '<span class="poker-chip"></span>').join("")}</span><span class="chip-copy"><strong>${label}</strong><span>${escapeHtml(action.player)} · ${money(contribution, hand.currency)}</span></span></div>`;
+  } else {
+    chips.innerHTML = "";
+  }
+  document.querySelector("#replay-street").textContent = street;
+  document.querySelector("#replay-current").textContent = action
+    ? `${action.player} — ${action.action}`
+    : "Inicio de la mano";
+  document.querySelector("#step-counter").textContent = `${state.selectedActionIndex + 1} / ${actions.length} acciones`;
+  document.querySelector("#step-street").textContent = action ? street : "Preflop";
+  document.querySelector("#previous-action").disabled = state.selectedActionIndex < 0;
+  document.querySelector("#next-action").disabled = state.selectedActionIndex >= actions.length - 1;
+
+  const revealedCards = new Map();
+  actions.slice(0, state.selectedActionIndex + 1).forEach(item => {
+    if (/^shows\b/i.test(item.action)) revealedCards.set(item.player, parseCards(item.action));
+  });
+  const heroCards = hand.holeCards || [];
+  const heroIndex = Math.max(0, state.replayPlayers.findIndex(player => player.name === hand.hero));
+  document.querySelector("#replay-seats").innerHTML = state.replayPlayers.map((player, playerIndex) => {
+    const angle = (2 * Math.PI * (playerIndex - heroIndex) / Math.max(state.replayPlayers.length, 1)) + Math.PI / 2;
+    const x = 50 + 43 * Math.cos(angle);
+    const y = 50 + 39 * Math.sin(angle);
+    const lastActionIndex = findLastPlayerAction(actions, player.name, state.selectedActionIndex);
+    const lastAction = actions[lastActionIndex];
+    const isHero = player.name === hand.hero;
+    const holeCards = isHero ? heroCards : revealedCards.get(player.name) || [];
+    const cards = holeCards.length
+      ? holeCards.map(card => cardMarkup(card)).join("")
+      : `${cardMarkup("??", "dim")}${cardMarkup("??", "dim")}`;
+    const committed = actions.slice(0, state.selectedActionIndex + 1)
+      .filter(item => item.player === player.name)
+      .reduce((sum, item) => sum + getActionContribution(item) - getActionPayout(item), 0);
+    const remaining = Number.isFinite(player.stack)
+      ? money(player.stack - committed, hand.currency)
+      : "Stack —";
+    return `<div class="replay-seat${isHero ? " hero-seat" : ""}${action?.player === player.name ? " active-seat" : ""}${/folds/i.test(lastAction?.action || "") ? " folded-seat" : ""}" style="--seat-x:${x.toFixed(1)}%;--seat-y:${y.toFixed(1)}%" data-player-index="${playerIndex}">
+      <div class="seat-name">${escapeHtml(player.name)}${player.position ? `<span class="seat-position">${escapeHtml(player.position)}</span>` : ""}</div>
+      <div class="seat-stack">${escapeHtml(remaining)}</div>
+      <div class="seat-cards">${cards}</div>
+      <div class="seat-last-action">${lastAction ? escapeHtml(lastAction.action) : "Esperando acción"}</div>
+    </div>`;
+  }).join("");
+  document.querySelectorAll(".replay-action").forEach((button, actionIndex) => {
+    button.classList.toggle("selected-action", actionIndex === state.selectedActionIndex);
+    button.classList.toggle("upcoming-action", actionIndex > state.selectedActionIndex);
+  });
+}
+
+function findLastPlayerAction(actions, player, index) {
+  for (let actionIndex = index; actionIndex >= 0; actionIndex--) {
+    if (actions[actionIndex].player === player) return actionIndex;
+  }
+  return -1;
+}
+
+function showToast(message) {
+  elements.toast.textContent = message;
+  elements.toast.classList.add("visible");
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => elements.toast.classList.remove("visible"), 3600);
+}
+
+elements.file.addEventListener("change", event => importFiles([...event.target.files]));
+elements.search.addEventListener("input", render);
+elements.sort.addEventListener("change", render);
+elements.handsBody.addEventListener("click", event => {
+  const row = event.target.closest("tr[data-hand-id]");
+  const hand = row && state.hands.find(item => item.id === row.dataset.handId);
+  if (hand) showHand(hand);
+});
+elements.handsBody.addEventListener("keydown", event => {
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    const hand = state.hands.find(item => item.id === event.target.dataset.handId);
+    if (hand) showHand(hand);
+  }
+});
+document.querySelector("#close-dialog").addEventListener("click", () => elements.dialog.close());
+elements.dialog.addEventListener("close", () => elements.dialog.removeEventListener("keydown", handleReplayKeydown));
+elements.dialog.addEventListener("click", event => {
+  if (event.target === elements.dialog) elements.dialog.close();
+});
+
+initializeApp().catch(error => {
+  console.error("No se pudo inicializar River.", error);
+  showAccountScreen("auth");
+  setMessage(elements.authMessage, error.message || "No se pudo conectar con el servicio.", true);
+});
