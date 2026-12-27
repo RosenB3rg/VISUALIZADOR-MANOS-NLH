@@ -3,7 +3,16 @@
 import { createClient } from "@supabase/supabase-js";
 
 const LEGACY_STORAGE_KEY = "river-nlh-hands-v1";
+const THEME_STORAGE_KEY = "river-nlh-theme-v1";
 const SUITS = { s: "♠", h: "♥", d: "♦", c: "♣" };
+const PREFLOP_RANKS = ["A", "K", "Q", "J", "T", "9", "8", "7", "6", "5", "4", "3", "2"];
+const PREFLOP_RANGES = {
+  UTG: "22+, A2s+, K9s+, Q9s+, J9s+, T8s+, 98s, 87s, AJo+, KQo",
+  HJ: "22+, A2s+, K7s+, Q8s+, J8s+, T7s+, 97s+, 86s+, 75s+, 65s, 54s, ATo+, KJo+, QJo",
+  CO: "22+, A2s+, K5s+, Q7s+, J7s+, T7s+, 96s+, 85s+, 75s+, 64s+, 54s, A8o+, KTo+, QTo+, JTo",
+  BTN: "22+, A2s+, K2s+, Q4s+, J5s+, T5s+, 95s+, 84s+, 74s+, 64s+, 54s, A2o+, K8o+, Q8o+, J8o+, T8o+, 98o, 87o, 76o",
+  SB: "22+, A2s+, K2s+, Q5s+, J6s+, T6s+, 96s+, 85s+, 75s+, 64s+, 54s, A2o+, K8o+, Q9o+, J9o+, T9o, 98o"
+};
 const state = {
   hands: [],
   localHands: loadHands(),
@@ -43,6 +52,8 @@ const elements = {
   groupLabel: document.querySelector("#group-label"),
   invite: document.querySelector("#invite-button"),
   profileFilter: document.querySelector("#profile-filter"),
+  themeToggle: document.querySelector("#theme-toggle"),
+  themeIcon: document.querySelector("#theme-icon"),
   accountAvatar: document.querySelector("#account-avatar"),
   signout: document.querySelector("#signout-button"),
   migrate: document.querySelector("#migrate-button"),
@@ -50,12 +61,22 @@ const elements = {
   totalHands: document.querySelector("#total-hands"),
   averageProfit: document.querySelector("#average-profit"),
   chartTotal: document.querySelector("#chart-total"),
+  chartPeriodTag: document.querySelector("#chart-period-tag"),
+  profitPeriodCaption: document.querySelector("#profit-period-caption"),
   handCount: document.querySelector("#hand-count"),
   showingCount: document.querySelector("#showing-count"),
   handsBody: document.querySelector("#hands-body"),
   emptyState: document.querySelector("#empty-state"),
   search: document.querySelector("#search-input"),
   sort: document.querySelector("#sort-select"),
+  periodFilter: document.querySelector("#period-filter"),
+  periodDate: document.querySelector("#period-date"),
+  periodDateWrap: document.querySelector("#period-date-wrap"),
+  preflopPosition: document.querySelector("#preflop-position"),
+  preflopChartTitle: document.querySelector("#preflop-chart-title"),
+  preflopGrid: document.querySelector("#preflop-grid"),
+  preflopRangeCount: document.querySelector("#preflop-range-count"),
+  beaver: document.querySelector("#beaver"),
   file: document.querySelector("#file-input"),
   clear: document.querySelector("#clear-button"),
   dialog: document.querySelector("#hand-dialog"),
@@ -641,6 +662,43 @@ function getProfileHands() {
   return profileId === "all" ? state.hands : state.hands.filter(hand => hand.ownerId === profileId);
 }
 
+function getLocalDateValue(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function getPeriodHands(hands) {
+  const period = elements.periodFilter.value;
+  if (period === "all") return hands;
+  if (!elements.periodDate.value) return [];
+
+  const referenceDate = new Date(`${elements.periodDate.value}T00:00:00`);
+  if (!Number.isFinite(referenceDate.getTime())) return [];
+  const start = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
+  let end;
+
+  if (period === "day") {
+    end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1);
+  } else if (period === "week") {
+    start.setDate(start.getDate() - (start.getDay() + 6) % 7);
+    end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 7);
+  } else if (period === "month") {
+    start.setDate(1);
+    end = new Date(start.getFullYear(), start.getMonth() + 1, 1);
+  } else {
+    start.setMonth(0, 1);
+    end = new Date(start.getFullYear() + 1, 0, 1);
+  }
+
+  return hands.filter(hand => {
+    if (!hand.date) return false;
+    const timestamp = new Date(hand.date).getTime();
+    return Number.isFinite(timestamp) && timestamp >= start.getTime() && timestamp < end.getTime();
+  });
+}
+
 function getVisibleHands(profileHands = getProfileHands()) {
   const query = elements.search.value.trim().toLowerCase();
   const filtered = profileHands.filter(hand => !query || [hand.id, hand.table, hand.hero, hand.ownerName].some(value => String(value || "").toLowerCase().includes(query)));
@@ -655,20 +713,38 @@ function getVisibleHands(profileHands = getProfileHands()) {
 }
 
 function render() {
-  const profileHands = getProfileHands();
+  const profileHands = getPeriodHands(getProfileHands());
   const validProfits = profileHands.map(hand => hand.profit).filter(Number.isFinite);
   const total = validProfits.reduce((sum, value) => sum + value, 0);
   const currency = profileHands[0]?.currency || "$";
+  const period = elements.periodFilter.value;
+  const periodLabels = { all: "GLOBAL", day: "DÍA", week: "SEMANA", month: "MES", year: "AÑO" };
+  const periodCaptions = {
+    all: "En todas tus sesiones",
+    day: "En el día seleccionado",
+    week: "En la semana seleccionada",
+    month: "En el mes seleccionado",
+    year: "En el año seleccionado"
+  };
   elements.totalProfit.textContent = money(total, currency);
   elements.totalProfit.className = `stat-value ${total > 0 ? "profit positive" : total < 0 ? "profit negative" : ""}`;
   elements.totalHands.textContent = profileHands.length.toLocaleString("es-AR");
   elements.averageProfit.textContent = money(validProfits.length ? total / validProfits.length : 0, currency);
   elements.chartTotal.textContent = money(total, currency);
+  elements.chartPeriodTag.textContent = periodLabels[period] || "GLOBAL";
+  elements.profitPeriodCaption.textContent = periodCaptions[period] || periodCaptions.all;
   renderChart(profileHands);
   const hands = getVisibleHands(profileHands);
   elements.handCount.textContent = `${profileHands.length} ${profileHands.length === 1 ? "mano" : "manos"}`;
   elements.showingCount.textContent = `Mostrando ${hands.length} ${hands.length === 1 ? "mano" : "manos"}`;
   elements.emptyState.hidden = hands.length > 0;
+  if (period !== "all" && !hands.length) {
+    document.querySelector("#empty-state-title").textContent = "No hay manos en este período";
+    document.querySelector("#empty-state-copy").textContent = "Probá elegir otra fecha o un período más amplio.";
+  } else {
+    document.querySelector("#empty-state-title").textContent = "Todavía no hay manos";
+    document.querySelector("#empty-state-copy").textContent = "Importa un historial de GGPoker para empezar a explorar tus sesiones.";
+  }
   elements.handsBody.innerHTML = hands.map(hand => {
     const profitClass = hand.profit === null ? "neutral" : hand.profit > 0 ? "positive" : hand.profit < 0 ? "negative" : "neutral";
     return `<tr data-hand-id="${escapeHtml(hand.id)}" tabindex="0" aria-label="Ver mano ${escapeHtml(hand.id)}">
@@ -680,6 +756,51 @@ function render() {
     </tr>`;
   }).join("");
   elements.clear.hidden = !state.hands.some(hand => hand.ownerId === state.user.id);
+}
+
+function expandPreflopRange(range) {
+  const hands = new Set();
+  for (const token of range.split(",").map(hand => hand.trim())) {
+    const pairPlus = token.match(/^([AKQJT98765432])\1\+$/);
+    if (pairPlus) {
+      const minimumRank = PREFLOP_RANKS.indexOf(pairPlus[1]);
+      for (let rankIndex = 0; rankIndex <= minimumRank; rankIndex++) {
+        hands.add(`${PREFLOP_RANKS[rankIndex]}${PREFLOP_RANKS[rankIndex]}`);
+      }
+      continue;
+    }
+
+    const plus = token.match(/^([AKQJT98765432])([AKQJT98765432])([so])\+$/);
+    if (plus) {
+      const firstRank = PREFLOP_RANKS.indexOf(plus[1]);
+      const minimumKicker = PREFLOP_RANKS.indexOf(plus[2]);
+      for (let kicker = firstRank + 1; kicker <= minimumKicker; kicker++) {
+        hands.add(`${plus[1]}${PREFLOP_RANKS[kicker]}${plus[3]}`);
+      }
+      continue;
+    }
+
+    if (/^[AKQJT98765432]{2}[so]$/.test(token)) hands.add(token);
+  }
+  return hands;
+}
+
+function renderPreflopChart() {
+  const position = elements.preflopPosition.value;
+  const openHands = expandPreflopRange(PREFLOP_RANGES[position]);
+  elements.preflopChartTitle.textContent = `${position} · 100bb`;
+  elements.preflopGrid.setAttribute("aria-label", `Manos iniciales para abrir desde ${position} con 100 ciegas grandes`);
+  elements.preflopGrid.innerHTML = PREFLOP_RANKS.map((rowRank, rowIndex) => `
+    <div class="preflop-grid-row" role="row">${PREFLOP_RANKS.map((columnRank, columnIndex) => {
+      const hand = rowIndex === columnIndex
+        ? `${rowRank}${columnRank}`
+        : `${rowRank}${columnRank}${rowIndex < columnIndex ? "s" : "o"}`;
+      const isOpen = openHands.has(hand);
+      const handType = rowIndex === columnIndex ? "pareja" : rowIndex < columnIndex ? "suited" : "offsuit";
+      return `<div class="preflop-cell${isOpen ? " open-range" : ""}" role="gridcell" aria-label="${hand} ${handType}: ${isOpen ? "abrir" : "foldear"}">${hand}</div>`;
+    }).join("")}</div>`).join("");
+  const comboCount = [...openHands].reduce((count, hand) => count + (hand.endsWith("s") ? 4 : hand.endsWith("o") ? 12 : 6), 0);
+  elements.preflopRangeCount.textContent = `≈ ${(comboCount / 1326 * 100).toFixed(0)}% de las combinaciones`;
 }
 
 function renderChart(hands) {
@@ -706,6 +827,37 @@ function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
 }
 
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  const isDark = theme === "dark";
+  elements.themeIcon.textContent = isDark ? "☀" : "☾";
+  elements.themeToggle.setAttribute("aria-pressed", String(isDark));
+  elements.themeToggle.setAttribute("aria-label", isDark ? "Activar modo claro" : "Activar modo oscuro");
+  elements.themeToggle.title = isDark ? "Activar modo claro" : "Activar modo oscuro";
+  document.querySelector('meta[name="theme-color"]').content = isDark ? "#101b19" : "#ffffff";
+}
+
+function initializeTheme() {
+  try {
+    applyTheme(localStorage.getItem(THEME_STORAGE_KEY) === "dark" ? "dark" : "light");
+  } catch (error) {
+    console.error("No se pudo leer la preferencia de tema.", error);
+    applyTheme("light");
+    showToast("No se pudo cargar la preferencia de tema guardada.");
+  }
+}
+
+function scheduleBeaver() {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  setTimeout(() => {
+    if (document.visibilityState !== "visible") {
+      scheduleBeaver();
+      return;
+    }
+    elements.beaver.classList.add("crossing");
+  }, 45_000 + Math.random() * 75_000);
+}
+
 function showHand(hand) {
   state.selected = hand;
   state.selectedActionIndex = -1;
@@ -727,7 +879,7 @@ function showHand(hand) {
     <div class="replay-layout">
       <section class="replay-stage" aria-label="Mesa de poker">
         <div class="poker-table">
-          <div class="table-rail"><div class="replay-pot" id="replay-pot"></div><div class="replay-board" id="board-view"></div><div class="replay-chips" id="replay-chips" aria-live="polite"></div><div class="replay-seats" id="replay-seats"></div></div>
+          <div class="table-rail"><div class="replay-pot" id="replay-pot"></div><div class="replay-board" id="board-view"></div><div class="replay-seats" id="replay-seats"></div></div>
         </div>
         <div class="replay-now"><span class="replay-street" id="replay-street"></span><span id="replay-current"></span></div>
       </section>
@@ -787,17 +939,6 @@ function renderReplayStep(index) {
     ? hand.pot
     : actions.slice(0, state.selectedActionIndex + 1).reduce((sum, item) => sum + getActionContribution(item), 0);
   document.querySelector("#replay-pot").textContent = `POZO ${money(pot, hand.currency)}`;
-  const chips = document.querySelector("#replay-chips");
-  const contribution = action ? getActionContribution(action) : 0;
-  if (action && contribution > 0) {
-    const verb = action.action.match(/^(posts|calls|bets|raises|is all-in|is all in)\b/i)?.[1].toLowerCase() || "";
-    const chipType = verb === "raises" ? "raise-chips" : verb === "bets" ? "bet-chips" : verb === "calls" ? "call-chips" : "blind-chips";
-    const chipCount = Math.max(1, Math.min(5, Math.ceil(contribution / (hand.bigBlind || contribution))));
-    const label = verb === "raises" ? "RAISE" : verb === "bets" ? "BET" : verb === "calls" ? "CALL" : "APORTE";
-    chips.innerHTML = `<div class="chip-pile ${chipType}"><span class="chip-stack">${Array.from({ length: chipCount }, () => '<span class="poker-chip"></span>').join("")}</span><span class="chip-copy"><strong>${label}</strong><span>${escapeHtml(action.player)} · ${money(contribution, hand.currency)}</span></span></div>`;
-  } else {
-    chips.innerHTML = "";
-  }
   document.querySelector("#replay-street").textContent = street;
   document.querySelector("#replay-current").textContent = action
     ? `${action.player} — ${action.action}`
@@ -820,6 +961,39 @@ function renderReplayStep(index) {
     const lastActionIndex = findLastPlayerAction(actions, player.name, state.selectedActionIndex);
     const lastAction = actions[lastActionIndex];
     const isHero = player.name === hand.hero;
+    const isActing = action?.player === player.name;
+    const contribution = isActing ? getActionContribution(action) : 0;
+    const payout = isActing ? getActionPayout(action) : 0;
+    const actionVerb = isActing
+      ? action.action.match(/^(posts|calls|bets|raises|is all-in|is all in|checks|folds|shows|mucks|collected)\b/i)?.[1].toLowerCase() || ""
+      : "";
+    const actionLabel = {
+      posts: "POST",
+      calls: "CALL",
+      bets: "BET",
+      raises: "RAISE",
+      "is all-in": "ALL-IN",
+      "is all in": "ALL-IN",
+      checks: "CHECK",
+      folds: "FOLD",
+      shows: "SHOW",
+      mucks: "MUCK",
+      collected: "WON"
+    }[actionVerb] || (isActing ? action.action : "");
+    const chipType = actionVerb === "raises" ? "raise-chips"
+      : actionVerb === "bets" ? "bet-chips"
+        : actionVerb === "calls" ? "call-chips" : "blind-chips";
+    const chipCount = contribution > 0
+      ? Math.max(1, Math.min(5, Math.ceil(contribution / (hand.bigBlind || contribution))))
+      : 0;
+    const actionPlacement = y < 24 ? "south" : y > 76 ? "north" : x < 50 ? "east" : "west";
+    const actionAmount = contribution > 0 ? contribution : payout;
+    const actionBadge = isActing
+      ? `<div class="seat-action action-${actionPlacement}${contribution > 0 ? ` ${chipType}` : ""}" aria-label="${escapeHtml(player.name)}: ${escapeHtml(action.action)}">
+          ${chipCount ? `<span class="chip-stack">${Array.from({ length: chipCount }, () => '<span class="poker-chip"></span>').join("")}</span>` : ""}
+          <span class="chip-copy"><strong>${escapeHtml(actionLabel)}</strong>${actionAmount > 0 ? `<span>${money(actionAmount, hand.currency)}</span>` : ""}</span>
+        </div>`
+      : "";
     const holeCards = isHero ? heroCards : revealedCards.get(player.name) || [];
     const cards = holeCards.length
       ? holeCards.map(card => cardMarkup(card)).join("")
@@ -834,7 +1008,8 @@ function renderReplayStep(index) {
       <div class="seat-name">${escapeHtml(player.name)}${player.position ? `<span class="seat-position">${escapeHtml(player.position)}</span>` : ""}</div>
       <div class="seat-stack">${escapeHtml(remaining)}</div>
       <div class="seat-cards">${cards}</div>
-      <div class="seat-last-action">${lastAction ? escapeHtml(lastAction.action) : "Esperando acción"}</div>
+      ${actionBadge}
+      ${lastAction && !isActing ? `<div class="seat-last-action">${escapeHtml(lastAction.action)}</div>` : ""}
     </div>`;
   }).join("");
   document.querySelectorAll(".replay-action").forEach((button, actionIndex) => {
@@ -860,6 +1035,39 @@ function showToast(message) {
 elements.file.addEventListener("change", event => importFiles([...event.target.files]));
 elements.search.addEventListener("input", render);
 elements.sort.addEventListener("change", render);
+elements.periodFilter.addEventListener("change", () => {
+  elements.periodDateWrap.hidden = elements.periodFilter.value === "all";
+  render();
+});
+elements.periodDate.addEventListener("change", () => {
+  if (!elements.periodDate.value && elements.periodFilter.value !== "all") {
+    showToast("Elegí una fecha para filtrar el período.");
+  }
+  render();
+});
+elements.preflopPosition.addEventListener("change", renderPreflopChart);
+elements.themeToggle.addEventListener("click", () => {
+  const nextTheme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  applyTheme(nextTheme);
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+  } catch (error) {
+    console.error("No se pudo guardar la preferencia de tema.", error);
+    showToast("El tema cambió, pero no se pudo guardar la preferencia.");
+  }
+});
+elements.beaver.addEventListener("animationend", event => {
+  if (event.animationName !== "beaver-cross") return;
+  elements.beaver.classList.remove("crossing");
+  scheduleBeaver();
+});
+const navLinks = [...document.querySelectorAll(".sidebar nav .nav-link")];
+function updateActiveNavigation() {
+  const activeSection = window.location.hash || "#sessions";
+  navLinks.forEach(link => link.classList.toggle("active", link.hash === activeSection));
+}
+window.addEventListener("hashchange", updateActiveNavigation);
+updateActiveNavigation();
 elements.handsBody.addEventListener("click", event => {
   const row = event.target.closest("tr[data-hand-id]");
   const hand = row && state.hands.find(item => item.id === row.dataset.handId);
@@ -877,6 +1085,11 @@ elements.dialog.addEventListener("close", () => elements.dialog.removeEventListe
 elements.dialog.addEventListener("click", event => {
   if (event.target === elements.dialog) elements.dialog.close();
 });
+
+initializeTheme();
+elements.periodDate.value = getLocalDateValue(new Date());
+renderPreflopChart();
+scheduleBeaver();
 
 initializeApp().catch(error => {
   console.error("No se pudo inicializar River.", error);

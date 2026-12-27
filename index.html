@@ -56,6 +56,7 @@
       <nav aria-label="Navegación principal">
         <a class="nav-link active" href="#sessions"><span class="nav-icon">▦</span>Sesiones</a>
         <a class="nav-link" href="#hands"><span class="nav-icon">♠</span>Manos</a>
+        <a class="nav-link" href="#preflop"><span class="nav-icon">▤</span>Preflop</a>
       </nav>
       <div class="sidebar-bottom">
         <div class="local-note"><span class="status-dot"></span><span>Grupo sincronizado<br><strong id="sync-status">Perfiles compartidos</strong></span></div>
@@ -70,6 +71,7 @@
           <span class="privacy-label"><span class="lock-icon">▣</span><span id="group-label">Grupo compartido</span></span>
           <button class="text-button invite-button" id="invite-button" type="button" aria-label="Copiar código de invitación" title="Copiar código de invitación">Copiar código</button>
           <label class="select-wrap profile-select"><span class="sr-only">Ver perfil</span><select id="profile-filter" aria-label="Ver perfil"><option value="all">Todos los perfiles</option></select></label>
+          <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Activar modo oscuro" aria-pressed="false" title="Activar modo oscuro"><span id="theme-icon" aria-hidden="true">☾</span></button>
           <span class="avatar" id="account-avatar">R</span><button class="account-button" id="signout-button" type="button">Salir</button>
         </div>
       </header>
@@ -91,7 +93,7 @@
         <article class="stat-card">
           <div class="stat-label">PROFIT TOTAL <span class="info-dot" title="Suma de ganancias menos aportes al pozo">i</span></div>
           <div class="stat-value" id="total-profit">$0.00</div>
-          <div class="stat-foot"><span class="trend-icon">↗</span> En todas tus sesiones</div>
+          <div class="stat-foot"><span class="trend-icon">↗</span> <span id="profit-period-caption">En todas tus sesiones</span></div>
         </article>
         <article class="stat-card">
           <div class="stat-label">MANOS JUGADAS</div>
@@ -104,7 +106,7 @@
           <div class="stat-foot">Profit total ÷ manos</div>
         </article>
         <article class="stat-card stat-card-accent">
-          <div class="stat-label">RESULTADO <span class="period-tag">GLOBAL</span></div>
+          <div class="stat-label">RESULTADO <span class="period-tag" id="chart-period-tag">GLOBAL</span></div>
           <div class="mini-chart" aria-label="Gráfico de resultados acumulados">
             <svg viewBox="0 0 250 56" role="img" aria-hidden="true"><path class="chart-fill" id="chart-fill" d=""></path><path class="chart-line" id="chart-line" d=""></path></svg>
           </div>
@@ -116,6 +118,8 @@
         <div class="section-heading">
           <div><h2>Manos recientes</h2><span class="hand-count" id="hand-count">0 manos</span></div>
           <div class="table-controls">
+            <label class="select-wrap"><span class="sr-only">Filtrar por período</span><select id="period-filter" aria-label="Filtrar por período"><option value="all">Todo</option><option value="day">Día</option><option value="week">Semana</option><option value="month">Mes</option><option value="year">Año</option></select></label>
+            <label class="period-date-wrap" id="period-date-wrap" hidden><span class="sr-only">Elegir fecha dentro del período</span><input id="period-date" type="date" aria-label="Elegir fecha dentro del período"></label>
             <label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="Buscar mano o jugador..." aria-label="Buscar mano o jugador"></label>
             <label class="select-wrap"><span class="sr-only">Ordenar manos</span><select id="sort-select"><option value="date-desc">Más recientes</option><option value="date-asc">Más antiguas</option><option value="profit-desc">Mayor profit</option><option value="profit-asc">Menor profit</option></select></label>
           </div>
@@ -128,13 +132,25 @@
           </table>
           <div class="empty-state" id="empty-state">
             <div class="empty-icon">♠</div>
-            <h3>Todavía no hay manos</h3>
-            <p>Importa un historial de GGPoker para empezar a explorar tus sesiones.</p>
+            <h3 id="empty-state-title">Todavía no hay manos</h3>
+            <p id="empty-state-copy">Importa un historial de GGPoker para empezar a explorar tus sesiones.</p>
             <label class="button button-secondary" for="file-input">↑ &nbsp;Importar historial</label>
             <span class="supported-formats">Archivos .txt o .zip de GGPoker</span>
           </div>
         </div>
         <footer class="table-footer"><span id="showing-count">Mostrando 0 manos</span><button class="text-button" id="clear-button" type="button" hidden>Eliminar mis manos</button></footer>
+      </section>
+      <section class="preflop-section" id="preflop">
+        <div class="section-heading preflop-heading">
+          <div><h2>Tablas preflop</h2><span class="hand-count">Cash · 6-max</span></div>
+          <label class="select-wrap"><span class="sr-only">Elegir posición preflop</span><select id="preflop-position" aria-label="Elegir posición preflop"><option value="UTG">UTG</option><option value="HJ">HJ</option><option value="CO">CO</option><option value="BTN">BTN</option><option value="SB">SB</option></select></label>
+        </div>
+        <div class="preflop-card">
+          <div class="preflop-copy"><strong id="preflop-chart-title">UTG · 100bb</strong><span>Subida first-in · referencia simple, no solver. Las celdas verdes son manos para abrir; las demás, para foldear.</span></div>
+          <div class="preflop-grid" id="preflop-grid" role="grid" aria-label="Rango preflop por mano inicial"></div>
+          <div class="preflop-legend"><span><i class="preflop-swatch open-range"></i>Abrir</span><span><i class="preflop-swatch fold-range"></i>Foldear</span><span id="preflop-range-count"></span></div>
+          <p class="preflop-note">BB no tiene una apertura first-in; sus rangos de defensa frente a subidas son una tabla distinta, no incluida en esta primera versión.</p>
+        </div>
       </section>
       <footer class="app-footer"><span>Hecho para revisar, aprender y volver a la mesa.</span><span>GGPOKER HAND HISTORIES</span></footer>
     </main>
@@ -144,6 +160,25 @@
     <div class="dialog-top"><span class="eyebrow">REVISIÓN DE MANO</span><button class="icon-button" id="close-dialog" aria-label="Cerrar">×</button></div>
     <div id="dialog-content"></div>
   </dialog>
+  <div class="beaver" id="beaver" aria-hidden="true">
+    <svg viewBox="0 0 80 54">
+      <path class="beaver-tail" d="M18 37C8 32 2 37 4 43c2 6 13 7 22 1" fill="#70402a" stroke="#57301f" stroke-width="2"/>
+      <path d="M7 39l7 1m-6 3l8 1m-4-7l5 1" stroke="#b37a4e" stroke-width="1.5" stroke-linecap="round"/>
+      <ellipse cx="39" cy="36" rx="22" ry="15" fill="#a96338"/>
+      <ellipse cx="42" cy="39" rx="12" ry="9" fill="#d89a64"/>
+      <path class="beaver-leg back-leg" d="M27 44l-2 6m12-5l-1 6" stroke="#70402a" stroke-width="4" stroke-linecap="round"/>
+      <path class="beaver-leg front-leg" d="M51 43l2 7m9-10l4 6" stroke="#70402a" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="58" cy="20" r="13" fill="#a96338"/>
+      <circle cx="51" cy="10" r="4" fill="#8f512f"/>
+      <circle cx="52" cy="10" r="1.7" fill="#e8b47d"/>
+      <ellipse cx="68" cy="25" rx="10" ry="7" fill="#e0ad7d"/>
+      <circle cx="76" cy="22" r="2" fill="#57301f"/>
+      <circle cx="62" cy="17" r="1.8" fill="#241b17"/>
+      <circle cx="62.6" cy="16.4" r=".6" fill="#fff"/>
+      <rect x="67" y="29" width="5" height="6" rx="1" fill="#fff4df"/>
+      <path d="M66 31h7" stroke="#b88964" stroke-width="1"/>
+    </svg>
+  </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script type="module" src="/app.js"></script>
 </body>

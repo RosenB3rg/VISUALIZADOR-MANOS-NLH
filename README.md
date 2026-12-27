@@ -7,8 +7,11 @@ Aplicación web para importar y revisar historiales de cash game de GGPoker. Usa
 - Registro e inicio de sesión con email y contraseña.
 - Grupos con invitación por código: todos sus miembros pueden ver las manos y resultados de los demás.
 - Filtro de dashboard por perfil o vista agregada del grupo.
+- Filtro de resultados y manos por día, semana, mes o año.
+- Tema claro/oscuro con preferencia guardada en el navegador.
 - Sincronización en vivo de manos nuevas entre los miembros del grupo.
 - Importación de historiales `.txt` y `.zip`, replay calle por calle y fichas visuales en las apuestas.
+- Tablas de referencia first-in para cash 6-max a 100bb; son aproximaciones, no rangos de solver.
 - Las manos importadas se guardan en el grupo; cada usuario solo puede borrar sus propias manos.
 
 ## Configuración de Supabase
