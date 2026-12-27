@@ -55,6 +55,19 @@ create table public.hand_annotations (
   check (markers <@ array['study', 'bad_play', 'good_play']::text[])
 );
 
+create table public.hand_notes (
+  id uuid primary key default gen_random_uuid(),
+  group_id uuid not null,
+  hand_id uuid not null,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  street text not null check (street in ('Preflop', 'Flop', 'Turn', 'River', 'Showdown')),
+  body text not null check (length(trim(body)) > 0 and length(body) <= 1000),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  foreign key (hand_id, group_id) references public.hands (id, group_id) on delete cascade,
+  foreign key (group_id, user_id) references public.group_members (group_id, user_id) on delete cascade
+);
+
 create table public.chat_messages (
   id uuid primary key default gen_random_uuid(),
   group_id uuid not null references public.groups (id) on delete cascade,
@@ -69,6 +82,7 @@ create index hands_group_created_idx on public.hands (group_id, created_at desc)
 create index hands_group_owner_idx on public.hands (group_id, owner_id);
 create index hand_owners_group_owner_idx on public.hand_owners (group_id, owner_id);
 create index hand_annotations_group_hand_idx on public.hand_annotations (group_id, hand_key);
+create index hand_notes_group_hand_street_idx on public.hand_notes (group_id, hand_id, street);
 create index chat_messages_group_created_idx on public.chat_messages (group_id, created_at);
 
 do $$
@@ -103,6 +117,12 @@ begin
       where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'chat_messages'
     ) then
       execute 'alter publication supabase_realtime add table public.chat_messages';
+    end if;
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'hand_notes'
+    ) then
+      execute 'alter publication supabase_realtime add table public.hand_notes';
     end if;
   end if;
 end;
@@ -253,6 +273,7 @@ alter table public.group_members enable row level security;
 alter table public.hands enable row level security;
 alter table public.hand_owners enable row level security;
 alter table public.hand_annotations enable row level security;
+alter table public.hand_notes enable row level security;
 alter table public.chat_messages enable row level security;
 
 create policy "Users can read profiles in their groups"
@@ -305,6 +326,32 @@ create policy "Members can delete their own hand annotations"
 on public.hand_annotations for delete to authenticated
 using (user_id = auth.uid() and public.is_group_member(group_id));
 
+create policy "Members can read hand notes"
+on public.hand_notes for select to authenticated
+using (public.is_group_member(group_id));
+
+create policy "Members can add hand notes"
+on public.hand_notes for insert to authenticated
+with check (
+  user_id = auth.uid()
+  and public.is_group_member(group_id)
+  and exists (
+    select 1
+    from public.hands
+    where hands.id = hand_notes.hand_id
+      and hands.group_id = hand_notes.group_id
+  )
+);
+
+create policy "Authors can update their hand notes"
+on public.hand_notes for update to authenticated
+using (user_id = auth.uid() and public.is_group_member(group_id))
+with check (user_id = auth.uid() and public.is_group_member(group_id));
+
+create policy "Authors can delete their hand notes"
+on public.hand_notes for delete to authenticated
+using (user_id = auth.uid() and public.is_group_member(group_id));
+
 create policy "Members can read group chat messages"
 on public.chat_messages for select to authenticated
 using (public.is_group_member(group_id));
@@ -329,6 +376,7 @@ grant select on public.groups, public.group_members to authenticated;
 grant select, insert on public.hands to authenticated;
 grant select, insert on public.hand_owners to authenticated;
 grant select, insert, update, delete on public.hand_annotations to authenticated;
+grant select, insert, update, delete on public.hand_notes to authenticated;
 grant select, insert on public.chat_messages to authenticated;
 revoke all on function public.is_group_member(uuid) from public;
 revoke all on function public.shares_group_with(uuid) from public;

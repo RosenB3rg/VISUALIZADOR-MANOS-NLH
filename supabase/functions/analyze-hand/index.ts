@@ -25,27 +25,70 @@ function normalizeName(name: unknown) {
   return String(name || "").trim().toLowerCase();
 }
 
-function getPositionLabels(players: JsonObject[]) {
-  const ordered = [...players].sort((a, b) => Number(a.seat) - Number(b.seat));
-  const count = ordered.length;
-  const buttonIndex = ordered.findIndex(player => /button/i.test(String(player.position || "")));
-  if (buttonIndex < 0 || count < 2) return new Map<string, string>();
-
+function getPreflopPositionOrder(count: number) {
+  if (count === 2) return ["BTN", "BB"];
+  if (count === 3) return ["BTN", "SB", "BB"];
   const earlyPositions = count >= 4
     ? ["UTG", ...Array.from({ length: Math.max(0, count - 6) }, (_, index) => `UTG+${index + 1}`)]
     : [];
-  const positions = count === 2
-    ? ["BTN", "BB"]
-    : ["BTN", "SB", "BB", ...earlyPositions, ...(count >= 6 ? ["HJ"] : []), ...(count >= 5 ? ["CO"] : [])];
-  const smallBlindIndex = ordered.findIndex(player => /small blind/i.test(String(player.position || "")));
-  const counterclockwise = smallBlindIndex === (buttonIndex - 1 + count) % count;
-  const result = new Map<string, string>();
+  return [
+    ...earlyPositions,
+    ...(count >= 6 ? ["HJ"] : []),
+    ...(count >= 5 ? ["CO"] : []),
+    "BTN",
+    "SB",
+    "BB"
+  ];
+}
 
-  ordered.forEach((player, index) => {
-    const offset = (index - buttonIndex + count) % count;
-    const positionIndex = counterclockwise ? (count - offset) % count : offset;
-    if (player.name && positions[positionIndex]) result.set(normalizeName(player.name), positions[positionIndex]);
-  });
+function getPositionLabels(players: JsonObject[], actions: JsonObject[]) {
+  const ordered = [...players].sort((a, b) => Number(a.seat) - Number(b.seat));
+  const count = ordered.length;
+  if (count < 2) return new Map<string, string>();
+
+  let buttonIndex = ordered.findIndex(player => /button/i.test(String(player.position || "")));
+  const smallBlindIndex = ordered.findIndex(player => /small blind/i.test(String(player.position || "")));
+  const bigBlindIndex = ordered.findIndex(player => /big blind/i.test(String(player.position || "")));
+
+  // Poker exports do not always include an explicit dealer marker.
+  // The blinds provide a reliable fallback in the common seat-number order.
+  if (buttonIndex < 0 && smallBlindIndex >= 0) {
+    buttonIndex = (smallBlindIndex - 1 + count) % count;
+  } else if (buttonIndex < 0 && bigBlindIndex >= 0) {
+    buttonIndex = (bigBlindIndex - 2 + count) % count;
+  }
+
+  const result = new Map<string, string>();
+  if (buttonIndex >= 0) {
+    const positions = count === 2
+      ? ["BTN", "BB"]
+      : ["BTN", "SB", "BB", ...(
+          count >= 4
+            ? ["UTG", ...Array.from({ length: Math.max(0, count - 6) }, (_, index) => `UTG+${index + 1}`)]
+            : []
+        ), ...(count >= 6 ? ["HJ"] : []), ...(count >= 5 ? ["CO"] : [])];
+    const counterclockwise = smallBlindIndex === (buttonIndex - 1 + count) % count;
+
+    ordered.forEach((player, index) => {
+      const offset = (index - buttonIndex + count) % count;
+      const positionIndex = counterclockwise ? (count - offset) % count : offset;
+      if (player.name && positions[positionIndex]) result.set(normalizeName(player.name), positions[positionIndex]);
+    });
+  } else {
+    // Final fallback: match the preflop action order to the standard position order.
+    const seatedNames = new Set(ordered.map(player => normalizeName(player.name)).filter(Boolean));
+    const actionOrder: string[] = [];
+    for (const action of actions) {
+      if (action.street !== "Preflop") continue;
+      const playerName = normalizeName(action.player);
+      if (!playerName || !seatedNames.has(playerName) || /^posts\b/i.test(String(action.action || ""))) continue;
+      if (!actionOrder.includes(playerName)) actionOrder.push(playerName);
+    }
+    const positionOrder = getPreflopPositionOrder(count);
+    if (actionOrder.length === count) {
+      actionOrder.forEach((name, index) => result.set(name, positionOrder[index]));
+    }
+  }
   return result;
 }
 
@@ -215,7 +258,6 @@ function anonymizeHand(value: unknown) {
     if (!labels.has(normalized)) labels.set(normalized, `Rival ${++opponentNumber}`);
     return labels.get(normalized)!;
   };
-  const positionLabels = getPositionLabels(players);
   const holeCards = safeCards(hand.holeCards);
   const board = asRecord(hand.board);
   const actions = Array.isArray(hand.actions)
@@ -232,6 +274,7 @@ function anonymizeHand(value: unknown) {
       };
     })
     : [];
+  const positionLabels = getPositionLabels(players, actions);
 
   return {
     game: "No-Limit Hold'em",
@@ -323,6 +366,7 @@ Deno.serve(async request => {
     const prompt = [
       "Actuá como entrenador educativo de No-Limit Hold'em y respondé en español rioplatense, con claridad y concisión.",
       "Organizá la respuesta con estos títulos: Contexto, Preflop, Flop, Turn, River y Conclusión.",
+      "Usá explícitamente las posiciones provistas en hero.position y players[].position: no digas que faltan posiciones si esos campos contienen BTN, SB, BB, UTG, UTG+n, HJ o CO.",
       "En Contexto, resumí solo los datos relevantes que estén disponibles, como la posición de Hero, stacks, cartas y dinámica de la mano.",
       "Usá hero.madeHandByStreet como cálculo de la mejor mano hecha por Hero en cada calle; al analizar flop, turn y river, nombrá esa combinación cuando esté disponible y no la contradigas.",
       "En cada calle donde Hero haya tomado decisiones, analizá cada una en orden y evaluá si te parece buena, dudosa o mejorable, explicando por qué según la posición, cartas conocidas, board visible, acciones previas, cantidad de rivales, pozo, apuestas y stacks disponibles en ese momento.",

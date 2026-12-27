@@ -41,6 +41,7 @@ const state = {
   selectedAnnotationHand: null,
   handAnnotationSaving: false,
   chatMessages: [],
+  handNotes: [],
   chatHandKey: "",
   chatError: "",
   chatSending: false,
@@ -205,6 +206,7 @@ async function fetchGroupHands() {
     return {
       ...row.payload,
       id: row.hand_key,
+      dbHandId: row.id,
       ownerIds,
       ownerNames: ownerIds.map(profileName)
     };
@@ -230,6 +232,17 @@ async function fetchGroupHandAnnotations() {
     markers: Array.isArray(annotation.markers) ? annotation.markers : [],
     note: typeof annotation.note === "string" ? annotation.note : ""
   }));
+}
+
+async function fetchGroupHandNotes() {
+  const { data, error } = await state.supabase
+    .from("hand_notes")
+    .select("id, hand_id, user_id, street, body, created_at, updated_at")
+    .eq("group_id", state.group.id)
+    .order("created_at", { ascending: true })
+    .limit(5000);
+  if (error) throw error;
+  state.handNotes = data;
 }
 
 async function fetchGroupMessages() {
@@ -280,6 +293,11 @@ async function refreshGroupData() {
   await fetchGroupHands();
   await fetchGroupHandAnnotations();
   try {
+    await fetchGroupHandNotes();
+  } catch (error) {
+    console.error("No se pudieron actualizar las notas de las manos.", error);
+  }
+  try {
     await fetchGroupMessages();
   } catch (error) {
     console.error("No se pudieron actualizar los mensajes del grupo.", error);
@@ -329,6 +347,18 @@ function subscribeToGroup() {
       filter: `group_id=eq.${state.group.id}`
     }, () => {
       scheduleGroupHandsRefresh();
+    })
+    .on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "hand_notes",
+      filter: `group_id=eq.${state.group.id}`
+    }, () => {
+      fetchGroupHandNotes().then(() => {
+        if (state.selected) renderHandNotes(state.selected, getReplayCurrentStreet());
+      }).catch(error => {
+        console.error("No se pudieron actualizar las notas de las manos.", error);
+      });
     })
     .on("postgres_changes", {
       event: "*",
@@ -395,6 +425,7 @@ async function initializeWorkspace(session) {
       state.hands = [];
       state.handAnnotations = [];
       state.chatMessages = [];
+      state.handNotes = [];
       state.chatError = "";
       setMessage(elements.groupMessage, "");
       return;
@@ -411,6 +442,12 @@ async function initializeWorkspace(session) {
     await fetchGroupProfiles();
     await fetchGroupHands();
     await fetchGroupHandAnnotations();
+    try {
+      await fetchGroupHandNotes();
+    } catch (error) {
+      console.error("No se pudieron cargar las notas de las manos.", error);
+      state.handNotes = [];
+    }
     try {
       await fetchGroupMessages();
     } catch (error) {
@@ -470,6 +507,7 @@ async function initializeApp() {
       state.hands = [];
       state.handAnnotations = [];
       state.chatMessages = [];
+      state.handNotes = [];
       state.chatHandKey = "";
       state.chatError = "";
       showAccountScreen("auth");
@@ -1869,6 +1907,15 @@ function showHand(hand) {
       <aside class="replay-sidebar" aria-label="Controles y acciones de la mano">
         <div class="replay-progress"><span id="step-counter"></span><span id="step-street"></span></div>
         <div class="replay-controls"><button class="replay-button" id="previous-action" type="button">← Anterior</button><button class="replay-button replay-button-next" id="next-action" type="button">Siguiente →</button></div>
+        <section class="hand-notes-panel" aria-label="Notas de la calle">
+          <div class="hand-notes-heading"><strong>Notas</strong><span id="hand-notes-street"></span></div>
+          <div class="hand-notes-list" id="hand-notes-list"></div>
+          <form class="hand-notes-form" id="hand-notes-form">
+            <label class="sr-only" for="hand-note-body">Agregar nota a esta calle</label>
+            <textarea id="hand-note-body" rows="2" maxlength="1000" placeholder="¿Qué habría que haber hecho?"></textarea>
+            <button class="button button-primary" type="submit">Agregar nota</button>
+          </form>
+        </section>
         <div class="replay-action-title"><span>ACCIONES DE LA MANO</span><button class="replay-sound-toggle" id="toggle-replay-sound" type="button" aria-label="Silenciar sonido de fichas" aria-pressed="true" title="Silenciar sonido de fichas">🔊</button></div>
         <div class="replay-history" id="replay-history"></div>
       </aside>
@@ -1897,6 +1944,14 @@ function showHand(hand) {
     const action = event.target.closest("[data-action-index]");
     if (action) renderReplayStep(Number(action.dataset.actionIndex), true);
   });
+  document.querySelector("#hand-notes-form").addEventListener("submit", event => {
+    event.preventDefault();
+    void saveHandNote(hand);
+  });
+  document.querySelector("#hand-notes-list").addEventListener("click", event => {
+    const button = event.target.closest("[data-delete-note-id]");
+    if (button) void deleteHandNote(button.dataset.deleteNoteId);
+  });
   document.querySelector("#replay-history").innerHTML = state.replayActions.length
     ? state.replayActions.map((item, actionIndex) => `<button type="button" class="replay-action upcoming-action" data-action-index="${actionIndex}">
         <span class="action-number">${actionIndex + 1}</span><span class="action-detail"><strong>${escapeHtml(getReplayPlayerLabel(hand, item.player))}</strong><span>${escapeHtml(item.action)}</span></span><span class="action-street">${escapeHtml(item.street)}</span>
@@ -1905,6 +1960,101 @@ function showHand(hand) {
   elements.dialog.addEventListener("keydown", handleReplayKeydown);
   renderReplayStep(-1);
   elements.dialog.showModal();
+}
+
+function normalizeReplayStreet(street) {
+  if (/^flop$/i.test(street)) return "Flop";
+  if (/^turn$/i.test(street)) return "Turn";
+  if (/^river$/i.test(street)) return "River";
+  if (/^showdown$/i.test(street)) return "Showdown";
+  return "Preflop";
+}
+
+function getReplayCurrentStreet() {
+  if (!state.selected) return "Preflop";
+  const actions = state.replayActions?.length
+    ? state.replayActions
+    : state.selected.actions || [];
+  const action = actions[state.selectedActionIndex];
+  return normalizeReplayStreet(action?.street || "Preflop");
+}
+
+function renderHandNotes(hand, street) {
+  const normalizedStreet = normalizeReplayStreet(street);
+  const streetElement = document.querySelector("#hand-notes-street");
+  const listElement = document.querySelector("#hand-notes-list");
+  if (!streetElement || !listElement) return;
+  streetElement.textContent = normalizedStreet;
+
+  const notes = state.handNotes.filter(note =>
+    note.hand_id === hand.dbHandId && normalizeReplayStreet(note.street) === normalizedStreet
+  );
+  listElement.innerHTML = notes.length
+    ? notes.map(note => {
+      const timestamp = new Intl.DateTimeFormat("es-AR", {
+        day: "2-digit",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit"
+      }).format(new Date(note.created_at));
+      const ownNote = note.user_id === state.user?.id;
+      return `<article class="hand-note">
+        <div class="hand-note-meta"><strong>${escapeHtml(profileName(note.user_id))}</strong><time datetime="${escapeHtml(note.created_at)}">${escapeHtml(timestamp)}</time></div>
+        <p>${escapeHtml(note.body)}</p>
+        ${ownNote ? `<button class="hand-note-delete" type="button" data-delete-note-id="${escapeHtml(note.id)}" aria-label="Eliminar nota">Eliminar</button>` : ""}
+      </article>`;
+    }).join("")
+    : `<div class="hand-notes-empty">Todavía no hay notas para ${escapeHtml(normalizedStreet)}.</div>`;
+}
+
+async function saveHandNote(hand) {
+  const body = document.querySelector("#hand-note-body").value.trim();
+  if (!body) {
+    showToast("Escribí una nota antes de agregarla.");
+    return;
+  }
+  if (!hand.dbHandId) {
+    showToast("La mano todavía no está sincronizada.");
+    return;
+  }
+  const submitButton = document.querySelector("#hand-notes-form button[type=\"submit\"]");
+  submitButton.disabled = true;
+  try {
+    const { error } = await state.supabase
+      .from("hand_notes")
+      .insert({
+        group_id: state.group.id,
+        hand_id: hand.dbHandId,
+        user_id: state.user.id,
+        street: getReplayCurrentStreet(),
+        body
+      });
+    if (error) throw error;
+    document.querySelector("#hand-note-body").value = "";
+    await fetchGroupHandNotes();
+    renderHandNotes(hand, getReplayCurrentStreet());
+  } catch (error) {
+    console.error("No se pudo guardar la nota.", error);
+    showToast("No se pudo guardar la nota.");
+  } finally {
+    submitButton.disabled = false;
+  }
+}
+
+async function deleteHandNote(noteId) {
+  try {
+    const { error } = await state.supabase
+      .from("hand_notes")
+      .delete()
+      .eq("id", noteId)
+      .eq("user_id", state.user.id);
+    if (error) throw error;
+    await fetchGroupHandNotes();
+    if (state.selected) renderHandNotes(state.selected, getReplayCurrentStreet());
+  } catch (error) {
+    console.error("No se pudo eliminar la nota.", error);
+    showToast("No se pudo eliminar la nota.");
+  }
 }
 
 function handleReplayKeydown(event) {
@@ -2056,6 +2206,7 @@ function renderReplayStep(index, playSound = false) {
     : actionsThroughStep.reduce((sum, item) => sum + getActionContribution(item), 0);
   document.querySelector("#replay-pot").textContent = `POZO ${money(pot, hand.currency)}`;
   document.querySelector("#replay-street").textContent = street;
+  renderHandNotes(hand, street);
   document.querySelector("#replay-current").textContent = action
     ? `${getReplayPlayerLabel(hand, action.player)} — ${action.action}`
     : "Inicio de la mano";
