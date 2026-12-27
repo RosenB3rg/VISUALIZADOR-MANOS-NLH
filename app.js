@@ -1038,7 +1038,7 @@ function openProfile(profileId) {
 
 async function saveProfile(event) {
   event.preventDefault();
-  const form = event.currentTarget;
+  const form = event.target;
   const ownProfile = state.profiles.find(profile => profile.id === state.user.id);
   if (!ownProfile) {
     showToast("No se encontró tu perfil para guardar los cambios.");
@@ -1055,7 +1055,9 @@ async function saveProfile(event) {
   }
 
   state.profileSaving = true;
-  renderProfileDialog(ownProfile);
+  const submitButton = form.querySelector('button[type="submit"]');
+  submitButton.disabled = true;
+  submitButton.textContent = "Guardando…";
   let uploadedPath = null;
   let profileSaved = false;
   let avatarLoadFailed = false;
@@ -1123,6 +1125,10 @@ async function saveProfile(event) {
     showToast(error.message || "No se pudo guardar el perfil.");
   } finally {
     state.profileSaving = false;
+    if (form.isConnected) {
+      submitButton.disabled = false;
+      submitButton.textContent = "Guardar perfil";
+    }
   }
 }
 
@@ -1591,6 +1597,11 @@ elements.chatForm.addEventListener("submit", async event => {
     state.chatSending = false;
     renderChat(inserted);
   }
+});
+elements.chatInput.addEventListener("keydown", event => {
+  if (event.key !== "Enter" || event.shiftKey) return;
+  event.preventDefault();
+  if (!elements.chatSend.disabled) elements.chatForm.requestSubmit();
 });
 elements.chatMessages.addEventListener("click", event => {
   const button = event.target.closest("[data-chat-hand-id]");
