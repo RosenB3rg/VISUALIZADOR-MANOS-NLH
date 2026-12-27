@@ -8,12 +8,12 @@ Aplicación web para importar y revisar historiales de cash game de GGPoker. Usa
 - Grupos con invitación por código: todos sus miembros pueden ver las manos y resultados de los demás.
 - Chat compartido en tiempo real, con mensajes que pueden enlazar directamente a una mano del grupo.
 - Perfiles privados del grupo con nick de GGPoker, avatar y estadísticas de juego.
-- VPIP/PFR por acciones preflop del nick configurado; profit y posición más rentable solo en manos donde ese nick figura como Hero.
+- VPIP/PFR por acciones preflop de Hero en las manos subidas por cada usuario; profit y posición más rentable se atribuyen a quien importó esas manos.
 - Filtro de dashboard por perfil o vista agregada del grupo.
 - Filtro de resultados y manos por día, semana, mes o año.
 - Tema claro/oscuro con preferencia guardada en el navegador.
 - Sincronización en vivo de manos nuevas entre los miembros del grupo.
-- Importación de historiales `.txt` y `.zip`, replay calle por calle y fichas visuales en las apuestas.
+- Importación de historiales `.txt` y `.zip` en lotes, con conteo de nuevas, duplicadas y bloques no interpretados; replay calle por calle y fichas visuales en las apuestas.
 - Tablas de referencia first-in para cash 6-max a 100bb; son aproximaciones, no rangos de solver.
 - Las manos importadas se guardan en el grupo; cada usuario solo puede borrar sus propias manos.
 
@@ -58,4 +58,4 @@ Si el proyecto de Supabase ya estaba creado antes de agregar el chat, ejecuta [`
 
 Ejecuta [`supabase/profile-migration.sql`](./supabase/profile-migration.sql) desde **SQL Editor** para agregar los nicks de GGPoker y configurar el almacenamiento privado de avatares. Los perfiles y sus fotos solo son visibles para miembros del mismo grupo.
 
-Cada miembro configura el nick tal como aparece en los historiales. VPIP/PFR usan las acciones preflop de ese jugador; las estadísticas de profit por posición se calculan solo cuando el historial lo identifica como Hero. Los avatares aceptan JPG, PNG o WebP de hasta 2 MB.
+Cada miembro sube sus propias manos. VPIP/PFR usan las acciones preflop de Hero, y el profit por posición se calcula con las manos que subió esa cuenta. El nick de GGPoker del perfil es opcional e informativo. Los avatares aceptan JPG, PNG o WebP de hasta 2 MB.

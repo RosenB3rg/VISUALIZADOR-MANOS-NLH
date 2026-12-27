@@ -6,6 +6,8 @@ const LEGACY_STORAGE_KEY = "river-nlh-hands-v1";
 const THEME_STORAGE_KEY = "river-nlh-theme-v1";
 const PROFILE_AVATAR_BUCKET = "river-avatars";
 const MAX_AVATAR_SIZE = 2 * 1024 * 1024;
+const HANDS_PAGE_SIZE = 500;
+const HANDS_UPLOAD_BATCH_SIZE = 200;
 const AVATAR_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const SUITS = { s: "♠", h: "♥", d: "♦", c: "♣" };
 const PREFLOP_RANKS = ["A", "K", "Q", "J", "T", "9", "8", "7", "6", "5", "4", "3", "2"];
@@ -37,6 +39,7 @@ const state = {
   profileEditing: false,
   profileSaving: false,
   handsChannel: null,
+  handsRefreshTimer: null,
   authSubscription: null,
   authMode: "signin",
   workspaceLoading: false,
@@ -134,13 +137,20 @@ function profileName(userId) {
 }
 
 async function fetchGroupHands() {
-  const { data, error } = await state.supabase
-    .from("hands")
-    .select("hand_key, owner_id, payload")
-    .eq("group_id", state.group.id)
-    .order("created_at", { ascending: false });
-  if (error) throw error;
-  state.hands = data.map(row => ({
+  const rows = [];
+  for (let offset = 0; ; offset += HANDS_PAGE_SIZE) {
+    const { data, error } = await state.supabase
+      .from("hands")
+      .select("id, hand_key, owner_id, payload, created_at")
+      .eq("group_id", state.group.id)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(offset, offset + HANDS_PAGE_SIZE - 1);
+    if (error) throw error;
+    rows.push(...data);
+    if (data.length < HANDS_PAGE_SIZE) break;
+  }
+  state.hands = rows.map(row => ({
     ...row.payload,
     id: row.hand_key,
     ownerId: row.owner_id,
@@ -203,6 +213,18 @@ async function refreshGroupData() {
   render();
 }
 
+function scheduleGroupHandsRefresh() {
+  clearTimeout(state.handsRefreshTimer);
+  state.handsRefreshTimer = setTimeout(() => {
+    state.handsRefreshTimer = null;
+    if (!state.group) return;
+    fetchGroupHands().then(render).catch(error => {
+      console.error("No se pudieron actualizar las manos del grupo.", error);
+      showToast("No se pudieron actualizar las manos compartidas.");
+    });
+  }, 300);
+}
+
 function subscribeToGroup() {
   if (state.handsChannel) void state.supabase.removeChannel(state.handsChannel);
   state.handsChannel = state.supabase
@@ -212,11 +234,9 @@ function subscribeToGroup() {
       schema: "public",
       table: "hands",
       filter: `group_id=eq.${state.group.id}`
-    }, () => {
-      fetchGroupHands().then(render).catch(error => {
-        console.error("No se pudieron actualizar las manos del grupo.", error);
-        showToast("No se pudieron actualizar las manos compartidas.");
-      });
+    }, payload => {
+      if (payload.eventType === "INSERT" && payload.new?.owner_id === state.user?.id) return;
+      scheduleGroupHandsRefresh();
     })
     .on("postgres_changes", {
       event: "*",
@@ -346,6 +366,8 @@ async function initializeApp() {
         void state.supabase.removeChannel(state.handsChannel);
         state.handsChannel = null;
       }
+      clearTimeout(state.handsRefreshTimer);
+      state.handsRefreshTimer = null;
       state.user = null;
       state.group = null;
       state.profiles = [];
@@ -364,19 +386,46 @@ async function initializeApp() {
 }
 
 async function uploadHands(hands) {
-  if (!hands.length) return;
-  const rows = hands.map(hand => ({
-    group_id: state.group.id,
-    owner_id: state.user.id,
-    hand_key: hand.id,
-    payload: hand
-  }));
-  const { error } = await state.supabase
-    .from("hands")
-    .upsert(rows, { onConflict: "group_id,hand_key", ignoreDuplicates: true });
-  if (error) throw error;
-  await fetchGroupHands();
-  render();
+  if (!hands.length) return 0;
+  let inserted = 0;
+  for (let offset = 0; offset < hands.length; offset += HANDS_UPLOAD_BATCH_SIZE) {
+    const batch = hands.slice(offset, offset + HANDS_UPLOAD_BATCH_SIZE);
+    const rows = batch.map(hand => ({
+      group_id: state.group.id,
+      owner_id: state.user.id,
+      hand_key: hand.id,
+      payload: hand
+    }));
+    try {
+      const { data, error } = await state.supabase
+        .from("hands")
+        .upsert(rows, { onConflict: "group_id,hand_key", ignoreDuplicates: true })
+        .select("hand_key");
+      if (error) throw error;
+      inserted += data?.length || 0;
+      showToast(`Importando manos: ${Math.min(offset + batch.length, hands.length).toLocaleString("es-AR")} / ${hands.length.toLocaleString("es-AR")}`);
+    } catch (error) {
+      if (inserted) {
+        try {
+          await fetchGroupHands();
+          render();
+        } catch (refreshError) {
+          console.error("No se pudo actualizar la lista después de una importación parcial.", refreshError);
+        }
+        throw new Error(`Importación parcial: se guardaron ${inserted} de ${hands.length} manos. ${error.message || "Falló un lote de carga."}`);
+      }
+      throw error;
+    }
+  }
+
+  try {
+    await fetchGroupHands();
+    render();
+  } catch (error) {
+    console.error("Se guardaron manos, pero no se pudo actualizar la lista.", error);
+    throw new Error(`Se guardaron ${inserted} manos, pero no se pudo actualizar la lista. Recargá la página. ${error.message || ""}`);
+  }
+  return inserted;
 }
 
 async function signOut() {
@@ -696,17 +745,31 @@ async function importFiles(files) {
   if (!files.length) return;
   const imported = [];
   let seen = 0;
+  let unreadable = 0;
   try {
     for (const file of files) {
       const contents = /\.zip$/i.test(file.name) ? await readZip(file) : [await file.text()];
       for (const text of contents) {
         const blocks = handBlocks(text);
         seen += blocks.length;
-        imported.push(...blocks.map(parseHand).filter(hand => hand && hand.id));
+        for (const block of blocks) {
+          try {
+            const hand = parseHand(block);
+            if (hand?.id) imported.push(hand);
+            else unreadable++;
+          } catch (error) {
+            unreadable++;
+            console.error(`No se pudo interpretar un bloque del archivo ${file.name}.`, error);
+          }
+        }
       }
     }
     if (!seen) {
       showToast("No encontré manos reconocibles. Verifica que el archivo sea un historial de GGPoker.");
+      return;
+    }
+    if (!imported.length) {
+      showToast(`${seen.toLocaleString("es-AR")} bloques detectados, pero no se pudo interpretar ninguna mano.`);
       return;
     }
     const existing = new Set(state.hands.map(hand => hand.id));
@@ -715,9 +778,10 @@ async function importFiles(files) {
       existing.add(hand.id);
       return true;
     });
-    await uploadHands(unique);
-    const duplicates = imported.length - unique.length;
-    showToast(`${unique.length} ${unique.length === 1 ? "mano importada" : "manos importadas"}${duplicates ? ` · ${duplicates} duplicadas omitidas` : ""}.`);
+    const inserted = await uploadHands(unique);
+    const duplicates = imported.length - inserted;
+    const unreadableSummary = unreadable ? ` · ${unreadable.toLocaleString("es-AR")} bloques no interpretados` : "";
+    showToast(`${seen.toLocaleString("es-AR")} bloques detectados · ${inserted.toLocaleString("es-AR")} manos nuevas · ${duplicates.toLocaleString("es-AR")} duplicadas omitidas${unreadableSummary}.`);
   } catch (error) {
     console.error("Falló la importación del historial.", error);
     showToast(error instanceof Error ? error.message : "No se pudo leer el archivo.");
@@ -910,7 +974,6 @@ function getPlayerPosition(hand, playerName) {
 }
 
 function calculateProfileStats(profile) {
-  const playerName = normalizePlayerName(profile.poker_name);
   const stats = {
     handsPlayed: 0,
     vpipHands: 0,
@@ -920,11 +983,13 @@ function calculateProfileStats(profile) {
     currency: "$",
     positionProfits: {}
   };
-  if (!playerName) return stats;
 
-  for (const hand of state.hands) {
+  const uploadedHands = state.hands.filter(hand => hand.ownerId === profile.id);
+  for (const hand of uploadedHands) {
+    const heroName = normalizePlayerName(hand.hero);
+    if (!heroName) continue;
     const preflopActions = (hand.actions || []).filter(action =>
-      action.street === "Preflop" && normalizePlayerName(action.player) === playerName
+      action.street === "Preflop" && normalizePlayerName(action.player) === heroName
     );
     if (!preflopActions.length) continue;
 
@@ -934,11 +999,11 @@ function calculateProfileStats(profile) {
     }
     if (preflopActions.some(action => /^raises\b/i.test(action.action))) stats.pfrHands++;
 
-    if (normalizePlayerName(hand.hero) !== playerName || !Number.isFinite(hand.profit)) continue;
+    if (!Number.isFinite(hand.profit)) continue;
     stats.heroHands++;
     stats.netProfit += hand.profit;
     stats.currency = hand.currency || stats.currency;
-    const position = getPlayerPosition(hand, playerName);
+    const position = getPlayerPosition(hand, heroName);
     if (!position) continue;
     if (!stats.positionProfits[position]) stats.positionProfits[position] = { profit: 0, hands: 0 };
     stats.positionProfits[position].profit += hand.profit;
@@ -981,7 +1046,7 @@ function renderProfiles() {
       return `<button class="profile-card" type="button" role="listitem" data-profile-id="${escapeHtml(profile.id)}" aria-label="Ver perfil de ${escapeHtml(profile.display_name)}">
         <span class="profile-card-avatar">${profileAvatarContent(profile, "profile-card-image")}</span>
         <span class="profile-card-name">${escapeHtml(profile.display_name)}</span>
-        <span class="profile-card-nick">${profile.poker_name ? `@${escapeHtml(profile.poker_name)}` : "Nick sin configurar"}</span>
+        <span class="profile-card-nick">${profile.poker_name ? `@${escapeHtml(profile.poker_name)}` : "Nick de GGPoker opcional"}</span>
         <span class="profile-card-stats">${handsLabel} manos · VPIP ${vpip} · PFR ${pfr}</span>
         <span class="profile-card-position">${bestPosition ? `Mejor posición: ${bestPosition[0]} · ${money(bestPosition[1].profit, stats.currency)}` : "Posición: sin datos suficientes"}</span>
       </button>`;
@@ -998,7 +1063,7 @@ function renderProfileDialog(profile) {
   const heading = `<div class="profile-identity">
     <span class="profile-dialog-avatar">${profileAvatarContent(profile, "profile-dialog-image")}</span>
     <div><h2 class="dialog-title" id="profile-dialog-title">${escapeHtml(profile.display_name)}</h2>
-      <p class="profile-poker-name">${profile.poker_name ? `GGPoker · @${escapeHtml(profile.poker_name)}` : "Nick de GGPoker sin configurar"}</p></div>
+      <p class="profile-poker-name">${profile.poker_name ? `GGPoker · @${escapeHtml(profile.poker_name)}` : "Nick de GGPoker opcional"}</p></div>
   </div>`;
   const metricCards = `<div class="profile-metrics">
     ${profileMetric("Manos analizadas", stats.handsPlayed.toLocaleString("es-AR"))}
@@ -1012,7 +1077,7 @@ function renderProfileDialog(profile) {
     elements.profileDialogContent.innerHTML = `${heading}
       <form class="profile-edit-form" id="profile-edit-form">
         <label class="account-field"><span>Nombre visible</span><input name="display_name" maxlength="40" required value="${escapeHtml(profile.display_name)}"></label>
-        <label class="account-field"><span>Nick de GGPoker</span><input name="poker_name" maxlength="64" value="${escapeHtml(profile.poker_name || "")}" placeholder="Exactamente como aparece en el historial"></label>
+        <label class="account-field"><span>Nick de GGPoker (opcional)</span><input name="poker_name" maxlength="64" value="${escapeHtml(profile.poker_name || "")}" placeholder="Solo para mostrarlo en tu perfil"></label>
         <label class="account-field"><span>Foto de perfil</span><input name="avatar" type="file" accept="image/jpeg,image/png,image/webp"><small id="profile-avatar-file-name">JPG, PNG o WebP · máximo 2 MB</small></label>
         ${profile.avatar_path ? `<label class="profile-remove-avatar"><input name="remove_avatar" type="checkbox"> Quitar la foto actual</label>` : ""}
         <div class="profile-form-actions"><button class="button button-primary" type="submit"${state.profileSaving ? " disabled" : ""}>${state.profileSaving ? "Guardando…" : "Guardar perfil"}</button><button class="button button-secondary" type="button" data-profile-action="cancel">Cancelar</button></div>
@@ -1021,7 +1086,7 @@ function renderProfileDialog(profile) {
   }
 
   elements.profileDialogContent.innerHTML = `${heading}${metricCards}
-    ${profile.poker_name ? `<p class="profile-stats-note">VPIP y PFR se calculan sobre manos importadas donde este nick tomó una acción preflop. Profit y posición usan manos donde el nick figura como Hero.</p>` : `<p class="profile-stats-note">Configurá tu nick de GGPoker para empezar a calcular estadísticas de juego.</p>`}
+    <p class="profile-stats-note">VPIP y PFR se calculan sobre las manos que subió este usuario, usando las acciones preflop de Hero. Profit y posición usan el resultado de esas mismas manos.</p>
     ${isOwnProfile ? `<button class="button button-primary profile-edit-button" type="button" data-profile-action="edit">Editar mi perfil</button>` : ""}`;
 }
 
