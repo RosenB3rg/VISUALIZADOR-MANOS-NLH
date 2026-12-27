@@ -778,10 +778,28 @@ async function importFiles(files) {
       existing.add(hand.id);
       return true;
     });
+    const duplicates = imported.length - unique.length;
+    if (!unique.length) {
+      showToast(`${seen.toLocaleString("es-AR")} bloques detectados · 0 manos nuevas · ${duplicates.toLocaleString("es-AR")} duplicadas omitidas${unreadable ? ` · ${unreadable.toLocaleString("es-AR")} bloques no interpretados` : ""}.`);
+      return;
+    }
+    const preview = [
+      "Resumen de importación",
+      `Bloques detectados: ${seen.toLocaleString("es-AR")}`,
+      `Manos nuevas para subir: ${unique.length.toLocaleString("es-AR")}`,
+      `Ya cargadas o repetidas: ${duplicates.toLocaleString("es-AR")}`,
+      ...(unreadable ? [`Bloques no interpretados: ${unreadable.toLocaleString("es-AR")}`] : []),
+      "",
+      `¿Importar ${unique.length.toLocaleString("es-AR")} manos nuevas?`
+    ].join("\n");
+    if (!window.confirm(preview)) {
+      showToast("Importación cancelada.");
+      return;
+    }
     const inserted = await uploadHands(unique);
-    const duplicates = imported.length - inserted;
+    const skipped = imported.length - inserted;
     const unreadableSummary = unreadable ? ` · ${unreadable.toLocaleString("es-AR")} bloques no interpretados` : "";
-    showToast(`${seen.toLocaleString("es-AR")} bloques detectados · ${inserted.toLocaleString("es-AR")} manos nuevas · ${duplicates.toLocaleString("es-AR")} duplicadas omitidas${unreadableSummary}.`);
+    showToast(`${seen.toLocaleString("es-AR")} bloques detectados · ${inserted.toLocaleString("es-AR")} manos nuevas · ${skipped.toLocaleString("es-AR")} duplicadas omitidas${unreadableSummary}.`);
   } catch (error) {
     console.error("Falló la importación del historial.", error);
     showToast(error instanceof Error ? error.message : "No se pudo leer el archivo.");
