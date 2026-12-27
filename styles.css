@@ -244,8 +244,8 @@ tbody tr:hover { background: #f8fbf9; }
   .sessions-chart { padding: 13px 12px 9px; }
   .sessions-chart-plot { height: 135px; }
   .section-heading { align-items: flex-start; flex-direction: column; gap: 12px; }
-  .table-controls { width: 100%; }
-  .search-box { flex: 1; }
+  .table-controls { width: 100%; flex-wrap: wrap; }
+  .search-box { flex: 1 1 160px; }
   .table-wrap { overflow-x: auto; }
   table { min-width: 730px; }
   .app-footer { margin-top: 23px; gap: 10px; }

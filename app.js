@@ -105,6 +105,7 @@ const elements = {
   search: document.querySelector("#search-input"),
   sort: document.querySelector("#sort-select"),
   periodFilter: document.querySelector("#period-filter"),
+  tableSizeFilter: document.querySelector("#table-size-filter"),
   periodDate: document.querySelector("#period-date"),
   periodDateWrap: document.querySelector("#period-date-wrap"),
   preflopTabs: document.querySelector("#preflop-position-tabs"),
@@ -321,7 +322,9 @@ function subscribeToGroup() {
       });
     })
     .subscribe(status => {
-      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+      if (status === "SUBSCRIBED") {
+        scheduleGroupHandsRefresh();
+      } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
         console.error(`La sincronización en vivo falló: ${status}.`);
         showToast("La sincronización en vivo no está disponible. Recargá la página para actualizar.");
       }
@@ -679,6 +682,7 @@ function parseHand(block) {
   const dateMatch = firstLine.match(/-\s*(\d{4}[/-]\d{2}[/-]\d{2})\s+(\d{2}:\d{2}:\d{2})/);
   const date = dateMatch ? new Date(`${dateMatch[1].replace(/\//g, "-")}T${dateMatch[2]}`) : null;
   const tableMatch = block.match(/Table\s+['"]?([^'"\r\n]+?)['"]?(?:\s+\d+-max|\s+Seat\s+#|\r?\n)/i);
+  const maxPlayers = Number(block.match(/^Table[^\r\n]*?\b(\d+)\s*-\s*max\b/im)?.[1]);
   const players = [...block.matchAll(/^Seat\s+(\d+):\s+(.+?)\s+\((?:[$€£]\s*)?([\d]+(?:[.,]\d+)?)\s+in chips\)(.*)$/gim)]
     .map(match => ({
       seat: Number(match[1]),
@@ -783,6 +787,7 @@ function parseHand(block) {
     id,
     date: date && Number.isFinite(date.getTime()) ? date.toISOString() : null,
     table: tableMatch?.[1]?.trim() || "GGPoker",
+    maxPlayers: Number.isInteger(maxPlayers) && maxPlayers >= 2 ? maxPlayers : null,
     stakes: stakeValues.length >= 2 ? `${currency}${stakeValues[0].toFixed(2)} / ${currency}${stakeValues[1].toFixed(2)}` : "NLH",
     bigBlind: stakeValues.length >= 2 ? stakeValues[1] : null,
     currency,
@@ -946,6 +951,21 @@ function getProfileHands() {
   return profileId === "all" ? state.hands : state.hands.filter(hand => hand.ownerIds.includes(profileId));
 }
 
+function getTableMaxPlayers(hand) {
+  if (Number.isInteger(hand.maxPlayers) && hand.maxPlayers >= 2) return hand.maxPlayers;
+  const tableSize = String(hand.table || "").match(/\b(\d+)\s*-\s*max\b/i);
+  return tableSize ? Number(tableSize[1]) : null;
+}
+
+function updateTableSizeFilter() {
+  const selectedSize = elements.tableSizeFilter.value;
+  const sizes = [...new Set(state.hands.map(getTableMaxPlayers).filter(Number.isInteger))].sort((a, b) => a - b);
+  elements.tableSizeFilter.innerHTML = `<option value="all">Todas las mesas</option>${sizes
+    .map(size => `<option value="${size}">${size}-max</option>`)
+    .join("")}`;
+  if (sizes.includes(Number(selectedSize))) elements.tableSizeFilter.value = selectedSize;
+}
+
 function getLocalDateValue(date) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -985,7 +1005,11 @@ function getPeriodHands(hands) {
 
 function getVisibleHands(profileHands = getProfileHands()) {
   const query = elements.search.value.trim().toLowerCase();
-  const filtered = profileHands.filter(hand => !query || [hand.id, hand.table, hand.hero, ...(hand.ownerNames || [])].some(value => String(value || "").toLowerCase().includes(query)));
+  const selectedSize = elements.tableSizeFilter.value;
+  const filtered = profileHands.filter(hand => {
+    if (selectedSize !== "all" && getTableMaxPlayers(hand) !== Number(selectedSize)) return false;
+    return !query || [hand.id, hand.table, hand.hero, ...(hand.ownerNames || [])].some(value => String(value || "").toLowerCase().includes(query));
+  });
   const sort = elements.sort.value;
   return filtered.sort((a, b) => {
     if (sort === "profit-desc") return (b.profit ?? -Infinity) - (a.profit ?? -Infinity);
@@ -998,6 +1022,7 @@ function getVisibleHands(profileHands = getProfileHands()) {
 
 function render() {
   renderProfiles();
+  updateTableSizeFilter();
   const profileHands = getPeriodHands(getProfileHands());
   const validProfits = profileHands.map(hand => hand.profit).filter(Number.isFinite);
   const total = validProfits.reduce((sum, value) => sum + value, 0);
@@ -1161,6 +1186,12 @@ function getReplayPositionLabel(hand, player) {
   if (/small blind/i.test(player.position || "")) return "SB";
   if (/big blind/i.test(player.position || "")) return "BB";
   return null;
+}
+
+function getReplayPlayerLabel(hand, playerName) {
+  if (normalizePlayerName(playerName) === normalizePlayerName(hand.hero)) return hand.hero || "Hero";
+  const player = state.replayPlayers.find(item => normalizePlayerName(item.name) === normalizePlayerName(playerName));
+  return player ? getReplayPositionLabel(hand, player) || "Rival" : "Rival";
 }
 
 function calculateProfileStats(profile) {
@@ -1675,7 +1706,7 @@ function showHand(hand) {
   });
   document.querySelector("#replay-history").innerHTML = hand.actions.length
     ? hand.actions.map((item, actionIndex) => `<button type="button" class="replay-action upcoming-action" data-action-index="${actionIndex}">
-        <span class="action-number">${actionIndex + 1}</span><span class="action-detail"><strong>${escapeHtml(item.player)}</strong><span>${escapeHtml(item.action)}</span></span><span class="action-street">${escapeHtml(item.street)}</span>
+        <span class="action-number">${actionIndex + 1}</span><span class="action-detail"><strong>${escapeHtml(getReplayPlayerLabel(hand, item.player))}</strong><span>${escapeHtml(item.action)}</span></span><span class="action-street">${escapeHtml(item.street)}</span>
       </button>`).join("")
     : `<div class="replay-no-actions">El historial no incluye acciones para reproducir.</div>`;
   elements.dialog.addEventListener("keydown", handleReplayKeydown);
@@ -1823,7 +1854,7 @@ function renderReplayStep(index, playSound = false) {
   document.querySelector("#replay-pot").textContent = `POZO ${money(pot, hand.currency)}`;
   document.querySelector("#replay-street").textContent = street;
   document.querySelector("#replay-current").textContent = action
-    ? `${action.player} — ${action.action}`
+    ? `${getReplayPlayerLabel(hand, action.player)} — ${action.action}`
     : "Inicio de la mano";
   document.querySelector("#step-counter").textContent = `${state.selectedActionIndex + 1} / ${actions.length} acciones`;
   document.querySelector("#step-street").textContent = action ? street : "Preflop";
@@ -1845,6 +1876,7 @@ function renderReplayStep(index, playSound = false) {
     const lastAction = actions[lastActionIndex];
     const isHero = player.name === hand.hero;
     const positionLabel = getReplayPositionLabel(hand, player);
+    const displayName = isHero ? player.name : positionLabel || "Rival";
     const isButton = positionLabel === "BTN" || /button/i.test(player.position || "");
     const isActing = action?.player === player.name;
     const contribution = isActing ? getActionContribution(action) : 0;
@@ -1855,13 +1887,13 @@ function renderReplayStep(index, playSound = false) {
       ? Math.max(1, Math.min(5, Math.ceil(streetContribution.amount / (hand.bigBlind || streetContribution.amount))))
       : 0;
     const betStack = streetContribution
-      ? `<div class="seat-bet-stack action-${actionPlacement} ${getChipType(streetContribution.lastAction)}" role="img" aria-label="${escapeHtml(player.name)} aportó ${money(streetContribution.amount, hand.currency)} esta calle">
+      ? `<div class="seat-bet-stack action-${actionPlacement} ${getChipType(streetContribution.lastAction)}" role="img" aria-label="${escapeHtml(displayName)} aportó ${money(streetContribution.amount, hand.currency)} esta calle">
           <span class="chip-stack" aria-hidden="true">${Array.from({ length: chipCount }, () => '<span class="poker-chip"></span>').join("")}</span>
           <span class="bet-stack-copy"><strong>${escapeHtml(getActionLabel(streetContribution.lastAction))}</strong><span>${money(streetContribution.amount, hand.currency)}</span></span>
         </div>`
       : "";
     const actionBadge = isActing && contribution <= 0
-      ? `<div class="seat-current-action" aria-label="${escapeHtml(player.name)}: ${escapeHtml(action.action)}">
+      ? `<div class="seat-current-action" aria-label="${escapeHtml(displayName)}: ${escapeHtml(action.action)}">
           <strong>${escapeHtml(getActionLabel(action))}</strong>${payout > 0 ? `<span>${money(payout, hand.currency)}</span>` : ""}
         </div>`
       : "";
@@ -1876,8 +1908,8 @@ function renderReplayStep(index, playSound = false) {
       ? money(player.stack - committed, hand.currency)
       : "Stack —";
     return `<div class="replay-seat${isHero ? " hero-seat" : ""}${isActing ? " active-seat" : ""}${/folds/i.test(lastAction?.action || "") ? " folded-seat" : ""}" style="--seat-x:${x.toFixed(1)}%;--seat-y:${y.toFixed(1)}%" data-player-index="${playerIndex}">
-      <div class="seat-name">${escapeHtml(player.name)}</div>
-      ${positionLabel ? `<div class="seat-position">${escapeHtml(positionLabel)}</div>` : ""}
+      <div class="seat-name">${escapeHtml(displayName)}</div>
+      ${isHero && positionLabel ? `<div class="seat-position">${escapeHtml(positionLabel)}</div>` : ""}
       ${isButton ? `<span class="seat-button" aria-label="Botón de dealer (BTN)" title="Botón de dealer (BTN)">D</span>` : ""}
       <div class="seat-stack">${escapeHtml(remaining)}</div>
       <div class="seat-cards">${cards}</div>
@@ -1996,6 +2028,7 @@ elements.chatMessages.addEventListener("click", event => {
 });
 elements.search.addEventListener("input", render);
 elements.sort.addEventListener("change", render);
+elements.tableSizeFilter.addEventListener("change", render);
 elements.periodFilter.addEventListener("change", () => {
   elements.periodDateWrap.hidden = elements.periodFilter.value === "all";
   render();
@@ -2005,6 +2038,9 @@ elements.periodDate.addEventListener("change", () => {
     showToast("Elegí una fecha para filtrar el período.");
   }
   render();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && state.group) scheduleGroupHandsRefresh();
 });
 elements.preflopTabs.addEventListener("click", event => {
   const button = event.target.closest("[data-position]");

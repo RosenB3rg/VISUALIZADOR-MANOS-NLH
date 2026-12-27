@@ -12,10 +12,11 @@ Aplicación web para importar y revisar historiales de cash game de GGPoker. Usa
 - VPIP/PFR por acciones preflop de Hero, BB/100 (ciegas grandes netas por 100 manos) y posiciones con mayor/menor profit en las manos atribuidas a cada usuario; una mano compartida puede contar para varios perfiles sin repetirse en el grupo.
 - Filtro de dashboard por perfil o vista agregada del grupo.
 - Filtro de resultados y manos por día, semana, mes o año.
+- Filtro de manos por tamaño máximo de mesa, según el encabezado del historial (por ejemplo, 6-max o 9-max).
 - Gráfica de profit acumulado en Sesiones, sincronizada con el perfil y período seleccionados.
 - Tema claro/oscuro con preferencia guardada en el navegador.
 - Sincronización en vivo de manos nuevas entre los miembros del grupo.
-- Importación de historiales `.txt` y `.zip` en lotes, con conteo de nuevas, duplicadas y bloques no interpretados; replay calle por calle y fichas visuales en las apuestas.
+- Importación de historiales `.txt` y `.zip` en lotes, con conteo de nuevas, duplicadas y bloques no interpretados; replay calle por calle con rivales identificados por posición y fichas visuales en las apuestas.
 - Tablas de referencia first-in para cash 6-max a 100bb; son aproximaciones, no rangos de solver.
 - Las manos importadas se guardan una sola vez en el grupo y pueden atribuirse a varios perfiles; cada usuario solo puede borrar su propia atribución.
 
