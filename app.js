@@ -1108,6 +1108,15 @@ function getPlayerPosition(hand, playerName) {
   return positionOrder[positionIndex] || null;
 }
 
+function getReplayPositionLabel(hand, player) {
+  const inferredPosition = getPlayerPosition(hand, normalizePlayerName(player.name));
+  if (inferredPosition) return inferredPosition;
+  if (/button/i.test(player.position || "")) return "BTN";
+  if (/small blind/i.test(player.position || "")) return "SB";
+  if (/big blind/i.test(player.position || "")) return "BB";
+  return null;
+}
+
 function calculateProfileStats(profile) {
   const stats = {
     handsPlayed: 0,
@@ -1789,6 +1798,8 @@ function renderReplayStep(index, playSound = false) {
     const lastActionIndex = findLastPlayerAction(actions, player.name, state.selectedActionIndex);
     const lastAction = actions[lastActionIndex];
     const isHero = player.name === hand.hero;
+    const positionLabel = getReplayPositionLabel(hand, player);
+    const isButton = /button/i.test(player.position || "");
     const isActing = action?.player === player.name;
     const contribution = isActing ? getActionContribution(action) : 0;
     const payout = isActing ? getActionPayout(action) : 0;
@@ -1819,7 +1830,8 @@ function renderReplayStep(index, playSound = false) {
       ? money(player.stack - committed, hand.currency)
       : "Stack —";
     return `<div class="replay-seat${isHero ? " hero-seat" : ""}${isActing ? " active-seat" : ""}${/folds/i.test(lastAction?.action || "") ? " folded-seat" : ""}" style="--seat-x:${x.toFixed(1)}%;--seat-y:${y.toFixed(1)}%" data-player-index="${playerIndex}">
-      <div class="seat-name">${escapeHtml(player.name)}${player.position ? `<span class="seat-position">${escapeHtml(player.position)}</span>` : ""}</div>
+      <div class="seat-name">${escapeHtml(player.name)}${positionLabel ? `<span class="seat-position">${escapeHtml(positionLabel)}</span>` : ""}</div>
+      ${isButton ? `<span class="seat-button" aria-label="Botón de dealer (BTN)" title="Botón de dealer (BTN)">D</span>` : ""}
       <div class="seat-stack">${escapeHtml(remaining)}</div>
       <div class="seat-cards">${cards}</div>
       ${betStack}
