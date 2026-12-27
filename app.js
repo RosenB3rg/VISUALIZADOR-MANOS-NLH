@@ -150,12 +150,34 @@ async function fetchGroupHands() {
     rows.push(...data);
     if (data.length < HANDS_PAGE_SIZE) break;
   }
-  state.hands = rows.map(row => ({
-    ...row.payload,
-    id: row.hand_key,
-    ownerId: row.owner_id,
-    ownerName: profileName(row.owner_id)
-  }));
+  const ownerRows = [];
+  for (let offset = 0; ; offset += HANDS_PAGE_SIZE) {
+    const { data, error } = await state.supabase
+      .from("hand_owners")
+      .select("hand_id, owner_id")
+      .eq("group_id", state.group.id)
+      .order("hand_id", { ascending: true })
+      .order("owner_id", { ascending: true })
+      .range(offset, offset + HANDS_PAGE_SIZE - 1);
+    if (error) throw error;
+    ownerRows.push(...data);
+    if (data.length < HANDS_PAGE_SIZE) break;
+  }
+  const ownersByHand = new Map();
+  for (const owner of ownerRows) {
+    const owners = ownersByHand.get(owner.hand_id) || [];
+    owners.push(owner.owner_id);
+    ownersByHand.set(owner.hand_id, owners);
+  }
+  state.hands = rows.map(row => {
+    const ownerIds = ownersByHand.get(row.id) || [row.owner_id];
+    return {
+      ...row.payload,
+      id: row.hand_key,
+      ownerIds,
+      ownerNames: ownerIds.map(profileName)
+    };
+  });
 }
 
 async function fetchGroupMessages() {
@@ -233,6 +255,15 @@ function subscribeToGroup() {
       event: "*",
       schema: "public",
       table: "hands",
+      filter: `group_id=eq.${state.group.id}`
+    }, payload => {
+      if (payload.eventType === "INSERT" && payload.new?.owner_id === state.user?.id) return;
+      scheduleGroupHandsRefresh();
+    })
+    .on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "hand_owners",
       filter: `group_id=eq.${state.group.id}`
     }, payload => {
       if (payload.eventType === "INSERT" && payload.new?.owner_id === state.user?.id) return;
@@ -386,8 +417,9 @@ async function initializeApp() {
 }
 
 async function uploadHands(hands) {
-  if (!hands.length) return 0;
-  let inserted = 0;
+  if (!hands.length) return { groupInserted: 0, attributed: 0 };
+  let groupInserted = 0;
+  let attributed = 0;
   for (let offset = 0; offset < hands.length; offset += HANDS_UPLOAD_BATCH_SIZE) {
     const batch = hands.slice(offset, offset + HANDS_UPLOAD_BATCH_SIZE);
     const rows = batch.map(hand => ({
@@ -402,17 +434,38 @@ async function uploadHands(hands) {
         .upsert(rows, { onConflict: "group_id,hand_key", ignoreDuplicates: true })
         .select("hand_key");
       if (error) throw error;
-      inserted += data?.length || 0;
+      groupInserted += data?.length || 0;
+      const { data: savedHands, error: savedHandsError } = await state.supabase
+        .from("hands")
+        .select("id, hand_key")
+        .eq("group_id", state.group.id)
+        .in("hand_key", batch.map(hand => hand.id));
+      if (savedHandsError) throw savedHandsError;
+      if (savedHands.length !== batch.length) {
+        throw new Error("No se pudieron localizar todas las manos para asociarlas a tu perfil.");
+      }
+      const handIds = new Map(savedHands.map(hand => [hand.hand_key, hand.id]));
+      const ownershipRows = batch.map(hand => ({
+        group_id: state.group.id,
+        hand_id: handIds.get(hand.id),
+        owner_id: state.user.id
+      }));
+      const { data: newOwnerships, error: ownershipError } = await state.supabase
+        .from("hand_owners")
+        .upsert(ownershipRows, { onConflict: "group_id,hand_id,owner_id", ignoreDuplicates: true })
+        .select("hand_id");
+      if (ownershipError) throw ownershipError;
+      attributed += newOwnerships?.length || 0;
       showToast(`Importando manos: ${Math.min(offset + batch.length, hands.length).toLocaleString("es-AR")} / ${hands.length.toLocaleString("es-AR")}`);
     } catch (error) {
-      if (inserted) {
+      if (groupInserted || attributed) {
         try {
           await fetchGroupHands();
           render();
         } catch (refreshError) {
           console.error("No se pudo actualizar la lista después de una importación parcial.", refreshError);
         }
-        throw new Error(`Importación parcial: se guardaron ${inserted} de ${hands.length} manos. ${error.message || "Falló un lote de carga."}`);
+        throw new Error(`Importación parcial: ${attributed} manos se atribuyeron a tu perfil y ${groupInserted} se agregaron al grupo. ${error.message || "Falló un lote de carga."}`);
       }
       throw error;
     }
@@ -423,9 +476,9 @@ async function uploadHands(hands) {
     render();
   } catch (error) {
     console.error("Se guardaron manos, pero no se pudo actualizar la lista.", error);
-    throw new Error(`Se guardaron ${inserted} manos, pero no se pudo actualizar la lista. Recargá la página. ${error.message || ""}`);
+    throw new Error(`Se atribuyeron ${attributed} manos a tu perfil, pero no se pudo actualizar la lista. Recargá la página. ${error.message || ""}`);
   }
-  return inserted;
+  return { groupInserted, attributed };
 }
 
 async function signOut() {
@@ -545,11 +598,7 @@ elements.clear.addEventListener("click", async () => {
   if (!state.user || !state.group || !confirm("¿Eliminar todas las manos subidas por tu perfil? Las manos de los demás miembros quedan intactas.")) return;
   elements.clear.disabled = true;
   try {
-    const { error } = await state.supabase
-      .from("hands")
-      .delete()
-      .eq("group_id", state.group.id)
-      .eq("owner_id", state.user.id);
+    const { error } = await state.supabase.rpc("delete_my_hand_uploads", { target_group: state.group.id });
     if (error) throw error;
     await fetchGroupHands();
     render();
@@ -772,34 +821,49 @@ async function importFiles(files) {
       showToast(`${seen.toLocaleString("es-AR")} bloques detectados, pero no se pudo interpretar ninguna mano.`);
       return;
     }
-    const existing = new Set(state.hands.map(hand => hand.id));
-    const unique = imported.filter(hand => {
-      if (existing.has(hand.id)) return false;
-      existing.add(hand.id);
-      return true;
-    });
-    const duplicates = imported.length - unique.length;
+    const handsById = new Map(state.hands.map(hand => [hand.id, hand]));
+    const importedIds = new Set();
+    const unique = [];
+    let repeatedInFile = 0;
+    let alreadyOwned = 0;
+    let alreadyInGroup = 0;
+    for (const hand of imported) {
+      if (importedIds.has(hand.id)) {
+        repeatedInFile++;
+        continue;
+      }
+      importedIds.add(hand.id);
+      const existingHand = handsById.get(hand.id);
+      if (existingHand?.ownerIds.includes(state.user.id)) {
+        alreadyOwned++;
+        continue;
+      }
+      if (existingHand) alreadyInGroup++;
+      unique.push(hand);
+    }
     if (!unique.length) {
-      showToast(`${seen.toLocaleString("es-AR")} bloques detectados · 0 manos nuevas · ${duplicates.toLocaleString("es-AR")} duplicadas omitidas${unreadable ? ` · ${unreadable.toLocaleString("es-AR")} bloques no interpretados` : ""}.`);
+      showToast(`${seen.toLocaleString("es-AR")} bloques detectados · 0 nuevas para tu perfil · ${alreadyOwned.toLocaleString("es-AR")} ya estaban en tu perfil · ${repeatedInFile.toLocaleString("es-AR")} repetidas en el archivo${unreadable ? ` · ${unreadable.toLocaleString("es-AR")} bloques no interpretados` : ""}.`);
       return;
     }
     const preview = [
       "Resumen de importación",
       `Bloques detectados: ${seen.toLocaleString("es-AR")}`,
-      `Manos nuevas para subir: ${unique.length.toLocaleString("es-AR")}`,
-      `Ya cargadas o repetidas: ${duplicates.toLocaleString("es-AR")}`,
+      `Nuevas para tu perfil: ${unique.length.toLocaleString("es-AR")}`,
+      `Ya compartidas en el grupo; se sumarán a tu perfil: ${alreadyInGroup.toLocaleString("es-AR")}`,
+      `Nuevas para el grupo: ${(unique.length - alreadyInGroup).toLocaleString("es-AR")}`,
+      `Ya atribuidas a tu perfil: ${alreadyOwned.toLocaleString("es-AR")}`,
+      `Repetidas dentro del archivo: ${repeatedInFile.toLocaleString("es-AR")}`,
       ...(unreadable ? [`Bloques no interpretados: ${unreadable.toLocaleString("es-AR")}`] : []),
       "",
-      `¿Importar ${unique.length.toLocaleString("es-AR")} manos nuevas?`
+      `¿Sumar ${unique.length.toLocaleString("es-AR")} manos a tu perfil?`
     ].join("\n");
     if (!window.confirm(preview)) {
       showToast("Importación cancelada.");
       return;
     }
-    const inserted = await uploadHands(unique);
-    const skipped = imported.length - inserted;
+    const result = await uploadHands(unique);
     const unreadableSummary = unreadable ? ` · ${unreadable.toLocaleString("es-AR")} bloques no interpretados` : "";
-    showToast(`${seen.toLocaleString("es-AR")} bloques detectados · ${inserted.toLocaleString("es-AR")} manos nuevas · ${skipped.toLocaleString("es-AR")} duplicadas omitidas${unreadableSummary}.`);
+    showToast(`${seen.toLocaleString("es-AR")} bloques detectados · ${result.attributed.toLocaleString("es-AR")} manos sumadas a tu perfil · ${result.groupInserted.toLocaleString("es-AR")} nuevas en el grupo · ${alreadyOwned.toLocaleString("es-AR")} ya estaban en tu perfil · ${repeatedInFile.toLocaleString("es-AR")} repetidas en el archivo${unreadableSummary}.`);
   } catch (error) {
     console.error("Falló la importación del historial.", error);
     showToast(error instanceof Error ? error.message : "No se pudo leer el archivo.");
@@ -832,7 +896,7 @@ function boardMarkup(hand, compact = true) {
 
 function getProfileHands() {
   const profileId = elements.profileFilter.value;
-  return profileId === "all" ? state.hands : state.hands.filter(hand => hand.ownerId === profileId);
+  return profileId === "all" ? state.hands : state.hands.filter(hand => hand.ownerIds.includes(profileId));
 }
 
 function getLocalDateValue(date) {
@@ -874,7 +938,7 @@ function getPeriodHands(hands) {
 
 function getVisibleHands(profileHands = getProfileHands()) {
   const query = elements.search.value.trim().toLowerCase();
-  const filtered = profileHands.filter(hand => !query || [hand.id, hand.table, hand.hero, hand.ownerName].some(value => String(value || "").toLowerCase().includes(query)));
+  const filtered = profileHands.filter(hand => !query || [hand.id, hand.table, hand.hero, ...(hand.ownerNames || [])].some(value => String(value || "").toLowerCase().includes(query)));
   const sort = elements.sort.value;
   return filtered.sort((a, b) => {
     if (sort === "profit-desc") return (b.profit ?? -Infinity) - (a.profit ?? -Infinity);
@@ -921,15 +985,19 @@ function render() {
   }
   elements.handsBody.innerHTML = hands.map(hand => {
     const profitClass = hand.profit === null ? "neutral" : hand.profit > 0 ? "positive" : hand.profit < 0 ? "negative" : "neutral";
+    const profileId = elements.profileFilter.value;
+    const ownerLabel = profileId === "all"
+      ? hand.ownerNames.length > 1 ? `Compartida por ${hand.ownerNames.length} perfiles` : hand.ownerNames[0] || "Miembro"
+      : state.profiles.find(profile => profile.id === profileId)?.display_name || "Miembro";
     return `<tr data-hand-id="${escapeHtml(hand.id)}" tabindex="0" aria-label="Ver mano ${escapeHtml(hand.id)}">
-      <td><span class="hand-id">#${escapeHtml(hand.id.slice(0, 14))}</span><span class="hand-sub">${escapeHtml(hand.ownerName || "Miembro")} · ${escapeHtml(hand.hero || "Hero no identificado")}</span></td>
+      <td><span class="hand-id">#${escapeHtml(hand.id.slice(0, 14))}</span><span class="hand-sub">${escapeHtml(ownerLabel)} · ${escapeHtml(hand.hero || "Hero no identificado")}</span></td>
       <td class="date-cell">${escapeHtml(formatDate(hand.date))}</td>
       <td><div class="table-cell">${escapeHtml(hand.table)}</div><div class="stakes">${escapeHtml(hand.stakes)}</div></td>
       <td>${boardMarkup(hand)}</td>
       <td><span class="profit ${profitClass}">${money(hand.profit, hand.currency)}</span></td><td class="row-arrow">›</td>
     </tr>`;
   }).join("");
-  elements.clear.hidden = !state.hands.some(hand => hand.ownerId === state.user.id);
+  elements.clear.hidden = !state.hands.some(hand => hand.ownerIds.includes(state.user.id));
   renderChat();
 }
 
@@ -1002,7 +1070,7 @@ function calculateProfileStats(profile) {
     positionProfits: {}
   };
 
-  const uploadedHands = state.hands.filter(hand => hand.ownerId === profile.id);
+  const uploadedHands = state.hands.filter(hand => hand.ownerIds.includes(profile.id));
   for (const hand of uploadedHands) {
     const heroName = normalizePlayerName(hand.hero);
     if (!heroName) continue;
@@ -1104,7 +1172,7 @@ function renderProfileDialog(profile) {
   }
 
   elements.profileDialogContent.innerHTML = `${heading}${metricCards}
-    <p class="profile-stats-note">VPIP y PFR se calculan sobre las manos que subió este usuario, usando las acciones preflop de Hero. Profit y posición usan el resultado de esas mismas manos.</p>
+    <p class="profile-stats-note">VPIP y PFR se calculan sobre las manos atribuidas a este usuario, usando las acciones preflop de Hero. Profit y posición usan el resultado de esas mismas manos.</p>
     ${isOwnProfile ? `<button class="button button-primary profile-edit-button" type="button" data-profile-action="edit">Editar mi perfil</button>` : ""}`;
 }
 

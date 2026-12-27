@@ -8,14 +8,14 @@ Aplicación web para importar y revisar historiales de cash game de GGPoker. Usa
 - Grupos con invitación por código: todos sus miembros pueden ver las manos y resultados de los demás.
 - Chat compartido en tiempo real, con mensajes que pueden enlazar directamente a una mano del grupo.
 - Perfiles privados del grupo con nick de GGPoker, avatar y estadísticas de juego.
-- VPIP/PFR por acciones preflop de Hero en las manos subidas por cada usuario; profit y posición más rentable se atribuyen a quien importó esas manos.
+- VPIP/PFR por acciones preflop de Hero en las manos atribuidas a cada usuario; una mano compartida puede contar para varios perfiles sin repetirse en el grupo.
 - Filtro de dashboard por perfil o vista agregada del grupo.
 - Filtro de resultados y manos por día, semana, mes o año.
 - Tema claro/oscuro con preferencia guardada en el navegador.
 - Sincronización en vivo de manos nuevas entre los miembros del grupo.
 - Importación de historiales `.txt` y `.zip` en lotes, con conteo de nuevas, duplicadas y bloques no interpretados; replay calle por calle y fichas visuales en las apuestas.
 - Tablas de referencia first-in para cash 6-max a 100bb; son aproximaciones, no rangos de solver.
-- Las manos importadas se guardan en el grupo; cada usuario solo puede borrar sus propias manos.
+- Las manos importadas se guardan una sola vez en el grupo y pueden atribuirse a varios perfiles; cada usuario solo puede borrar su propia atribución.
 
 ## Configuración de Supabase
 
@@ -46,9 +46,9 @@ Después de guardar las variables, vuelve a desplegar. En Supabase, configura la
 
 ## Uso compartido
 
-Cada persona crea una cuenta. Una crea el grupo y comparte el código de invitación; la otra lo ingresa al iniciar sesión. Dentro del grupo, el selector de perfiles permite ver el dashboard de cada miembro o el total compartido.
+Cada persona crea una cuenta. Una crea el grupo y comparte el código de invitación; la otra lo ingresa al iniciar sesión. Dentro del grupo, el selector de perfiles permite ver el dashboard de cada miembro o el total compartido. Si alguien importa una mano que otro miembro ya compartió, no se duplica en la lista del grupo y se atribuye también al perfil del nuevo importador.
 
-La base usa Row Level Security: solo miembros del mismo grupo pueden leer sus manos y cada perfil solo puede borrar las que subió. Compartí el código de invitación únicamente con quienes quieras sumar al grupo.
+La base usa Row Level Security: solo miembros del mismo grupo pueden leer sus manos y cada perfil solo puede quitar su propia atribución. Compartí el código de invitación únicamente con quienes quieras sumar al grupo.
 
 ### Habilitar el chat en un proyecto existente
 
@@ -58,4 +58,4 @@ Si el proyecto de Supabase ya estaba creado antes de agregar el chat, ejecuta [`
 
 Ejecuta [`supabase/profile-migration.sql`](./supabase/profile-migration.sql) desde **SQL Editor** para agregar los nicks de GGPoker y configurar el almacenamiento privado de avatares. Los perfiles y sus fotos solo son visibles para miembros del mismo grupo.
 
-Cada miembro sube sus propias manos. VPIP/PFR usan las acciones preflop de Hero, y el profit por posición se calcula con las manos que subió esa cuenta. El nick de GGPoker del perfil es opcional e informativo. Los avatares aceptan JPG, PNG o WebP de hasta 2 MB.
+Para que una misma mano pueda atribuirse a más de un miembro sin duplicarse en la lista compartida, ejecuta [`supabase/hand-ownership-migration.sql`](./supabase/hand-ownership-migration.sql) una vez desde **SQL Editor** antes de desplegar esta versión. La migración conserva las atribuciones existentes y prepara la limpieza individual. VPIP/PFR usan las acciones preflop de Hero; profit y posición se calculan con las manos atribuidas a cada cuenta. El nick de GGPoker del perfil es opcional e informativo. Los avatares aceptan JPG, PNG o WebP de hasta 2 MB.
