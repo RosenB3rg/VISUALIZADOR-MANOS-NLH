@@ -686,6 +686,9 @@ function parseHand(block) {
       stack: Number(match[3].replace(",", ".")),
       position: match[4].match(/\((button|small blind|big blind)\)/i)?.[1] || ""
     }));
+  const buttonSeat = Number(block.match(/\bSeat\s+#(\d+)\s+is\s+(?:the\s+)?button\b/i)?.[1]);
+  const buttonPlayer = players.find(player => player.seat === buttonSeat);
+  if (buttonPlayer && !/button/i.test(buttonPlayer.position)) buttonPlayer.position = "button";
   const gameMatch = firstLine.match(/:\s*(?:.*?No Limit\s*)?\(([^)]+)\)/i);
   const stakeText = gameMatch?.[1] || "";
   const stakeValues = [...stakeText.matchAll(/(?:[$€£]\s*)?(\d+(?:[.,]\d+)?)/g)].map(match => Number(match[1].replace(",", ".")));
@@ -746,6 +749,12 @@ function parseHand(block) {
       contribution,
       payout: verb.startsWith("collected") ? amount || 0 : 0
     });
+  }
+  for (const action of actions) {
+    const player = players.find(item => normalizePlayerName(item.name) === normalizePlayerName(action.player));
+    if (!player || player.position) continue;
+    if (/^posts\s+(?:the\s+)?small blind\b/i.test(action.action)) player.position = "small blind";
+    else if (/^posts\s+(?:the\s+)?big blind\b/i.test(action.action)) player.position = "big blind";
   }
   for (const line of block.split(/\r?\n/)) {
     const summary = line.match(/^Seat\s+\d+:\s+(.+?)\s+(?:collected|won)\s+\(?((?:[$€£]\s*)?\d+(?:[.,]\d+)?)\)?/i);
@@ -1085,12 +1094,49 @@ function normalizePlayerName(name) {
   return String(name || "").trim().toLowerCase();
 }
 
+function getPreflopPositionOrder(playerCount) {
+  if (playerCount === 2) return ["BTN", "BB"];
+  if (playerCount === 3) return ["BTN", "SB", "BB"];
+  const earlyPositions = playerCount >= 4
+    ? ["UTG", ...Array.from(
+      { length: Math.max(0, playerCount - 6) },
+      (_, index) => `UTG+${index + 1}`
+    )]
+    : [];
+  return [
+    ...earlyPositions,
+    ...(playerCount >= 6 ? ["HJ"] : []),
+    ...(playerCount >= 5 ? ["CO"] : []),
+    "BTN",
+    "SB",
+    "BB"
+  ];
+}
+
+function getPreflopActionPositions(hand, players) {
+  const playerCount = players.length;
+  const positionOrder = getPreflopPositionOrder(playerCount);
+  if (positionOrder.length !== playerCount) return new Map();
+
+  const seatedPlayers = new Set(players.map(player => normalizePlayerName(player.name)));
+  const actionOrder = [];
+  for (const action of hand.actions || []) {
+    if (action.street !== "Preflop" || /^posts\b/i.test(action.action)) continue;
+    const playerName = normalizePlayerName(action.player);
+    if (!seatedPlayers.has(playerName) || actionOrder.includes(playerName)) continue;
+    actionOrder.push(playerName);
+  }
+  if (actionOrder.length !== playerCount) return new Map();
+  return new Map(actionOrder.map((playerName, index) => [playerName, positionOrder[index]]));
+}
+
 function getPlayerPosition(hand, playerName) {
   const players = [...(hand.players || [])].sort((a, b) => a.seat - b.seat);
   const buttonIndex = players.findIndex(player => /button/i.test(player.position || ""));
   const playerIndex = players.findIndex(player => normalizePlayerName(player.name) === playerName);
   const playerCount = players.length;
-  if (buttonIndex < 0 || playerIndex < 0 || playerCount < 2) return null;
+  if (playerIndex < 0 || playerCount < 2) return null;
+  if (buttonIndex < 0) return getPreflopActionPositions(hand, players).get(playerName) || null;
 
   const earlyPositions = playerCount >= 4
     ? ["UTG", ...Array.from(
@@ -1799,7 +1845,7 @@ function renderReplayStep(index, playSound = false) {
     const lastAction = actions[lastActionIndex];
     const isHero = player.name === hand.hero;
     const positionLabel = getReplayPositionLabel(hand, player);
-    const isButton = /button/i.test(player.position || "");
+    const isButton = positionLabel === "BTN" || /button/i.test(player.position || "");
     const isActing = action?.player === player.name;
     const contribution = isActing ? getActionContribution(action) : 0;
     const payout = isActing ? getActionPayout(action) : 0;
@@ -1830,7 +1876,8 @@ function renderReplayStep(index, playSound = false) {
       ? money(player.stack - committed, hand.currency)
       : "Stack —";
     return `<div class="replay-seat${isHero ? " hero-seat" : ""}${isActing ? " active-seat" : ""}${/folds/i.test(lastAction?.action || "") ? " folded-seat" : ""}" style="--seat-x:${x.toFixed(1)}%;--seat-y:${y.toFixed(1)}%" data-player-index="${playerIndex}">
-      <div class="seat-name">${escapeHtml(player.name)}${positionLabel ? `<span class="seat-position">${escapeHtml(positionLabel)}</span>` : ""}</div>
+      <div class="seat-name">${escapeHtml(player.name)}</div>
+      ${positionLabel ? `<div class="seat-position">${escapeHtml(positionLabel)}</div>` : ""}
       ${isButton ? `<span class="seat-button" aria-label="Botón de dealer (BTN)" title="Botón de dealer (BTN)">D</span>` : ""}
       <div class="seat-stack">${escapeHtml(remaining)}</div>
       <div class="seat-cards">${cards}</div>
