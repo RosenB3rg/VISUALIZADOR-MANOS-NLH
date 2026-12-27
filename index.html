@@ -143,7 +143,13 @@
       <section class="preflop-section" id="preflop">
         <div class="section-heading preflop-heading">
           <div><h2>Tablas preflop</h2><span class="hand-count">Cash · 6-max</span></div>
-          <label class="select-wrap"><span class="sr-only">Elegir posición preflop</span><select id="preflop-position" aria-label="Elegir posición preflop"><option value="UTG">UTG</option><option value="HJ">HJ</option><option value="CO">CO</option><option value="BTN">BTN</option><option value="SB">SB</option></select></label>
+          <div class="preflop-position-tabs" id="preflop-position-tabs" role="group" aria-label="Elegir posición preflop">
+            <button class="position-tab active" type="button" data-position="UTG" aria-pressed="true">UTG</button>
+            <button class="position-tab" type="button" data-position="HJ" aria-pressed="false">HJ</button>
+            <button class="position-tab" type="button" data-position="CO" aria-pressed="false">CO</button>
+            <button class="position-tab" type="button" data-position="BTN" aria-pressed="false">BTN</button>
+            <button class="position-tab" type="button" data-position="SB" aria-pressed="false">SB</button>
+          </div>
         </div>
         <div class="preflop-card">
           <div class="preflop-copy"><strong id="preflop-chart-title">UTG · 100bb</strong><span>Subida first-in · referencia simple, no solver. Las celdas verdes son manos para abrir; las demás, para foldear.</span></div>

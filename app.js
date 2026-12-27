@@ -19,6 +19,9 @@ const state = {
   selected: null,
   replayPlayers: [],
   selectedActionIndex: -1,
+  soundEnabled: true,
+  audioContext: null,
+  preflopPosition: "UTG",
   supabase: null,
   user: null,
   group: null,
@@ -72,7 +75,7 @@ const elements = {
   periodFilter: document.querySelector("#period-filter"),
   periodDate: document.querySelector("#period-date"),
   periodDateWrap: document.querySelector("#period-date-wrap"),
-  preflopPosition: document.querySelector("#preflop-position"),
+  preflopTabs: document.querySelector("#preflop-position-tabs"),
   preflopChartTitle: document.querySelector("#preflop-chart-title"),
   preflopGrid: document.querySelector("#preflop-grid"),
   preflopRangeCount: document.querySelector("#preflop-range-count"),
@@ -786,8 +789,13 @@ function expandPreflopRange(range) {
 }
 
 function renderPreflopChart() {
-  const position = elements.preflopPosition.value;
+  const position = state.preflopPosition;
   const openHands = expandPreflopRange(PREFLOP_RANGES[position]);
+  elements.preflopTabs.querySelectorAll("[data-position]").forEach(button => {
+    const isSelected = button.dataset.position === position;
+    button.classList.toggle("active", isSelected);
+    button.setAttribute("aria-pressed", String(isSelected));
+  });
   elements.preflopChartTitle.textContent = `${position} · 100bb`;
   elements.preflopGrid.setAttribute("aria-label", `Manos iniciales para abrir desde ${position} con 100 ciegas grandes`);
   elements.preflopGrid.innerHTML = PREFLOP_RANKS.map((rowRank, rowIndex) => `
@@ -886,15 +894,22 @@ function showHand(hand) {
       <aside class="replay-sidebar" aria-label="Controles y acciones de la mano">
         <div class="replay-progress"><span id="step-counter"></span><span id="step-street"></span></div>
         <div class="replay-controls"><button class="replay-button" id="previous-action" type="button">← Anterior</button><button class="replay-button replay-button-next" id="next-action" type="button">Siguiente →</button></div>
-        <div class="replay-action-title">ACCIONES DE LA MANO</div>
+        <div class="replay-action-title"><span>ACCIONES DE LA MANO</span><button class="replay-sound-toggle" id="toggle-replay-sound" type="button" aria-label="Silenciar sonido de fichas" aria-pressed="true" title="Silenciar sonido de fichas">🔊</button></div>
         <div class="replay-history" id="replay-history"></div>
       </aside>
     </div>`;
-  document.querySelector("#previous-action").addEventListener("click", () => renderReplayStep(state.selectedActionIndex - 1));
-  document.querySelector("#next-action").addEventListener("click", () => renderReplayStep(state.selectedActionIndex + 1));
+  document.querySelector("#previous-action").addEventListener("click", () => renderReplayStep(state.selectedActionIndex - 1, true));
+  document.querySelector("#next-action").addEventListener("click", () => renderReplayStep(state.selectedActionIndex + 1, true));
+  document.querySelector("#toggle-replay-sound").addEventListener("click", event => {
+    state.soundEnabled = !state.soundEnabled;
+    event.currentTarget.textContent = state.soundEnabled ? "🔊" : "🔇";
+    event.currentTarget.setAttribute("aria-pressed", String(state.soundEnabled));
+    event.currentTarget.setAttribute("aria-label", state.soundEnabled ? "Silenciar sonido de fichas" : "Activar sonido de fichas");
+    event.currentTarget.title = state.soundEnabled ? "Silenciar sonido de fichas" : "Activar sonido de fichas";
+  });
   document.querySelector("#replay-history").addEventListener("click", event => {
     const action = event.target.closest("[data-action-index]");
-    if (action) renderReplayStep(Number(action.dataset.actionIndex));
+    if (action) renderReplayStep(Number(action.dataset.actionIndex), true);
   });
   document.querySelector("#replay-history").innerHTML = hand.actions.length
     ? hand.actions.map((item, actionIndex) => `<button type="button" class="replay-action upcoming-action" data-action-index="${actionIndex}">
@@ -909,7 +924,7 @@ function showHand(hand) {
 function handleReplayKeydown(event) {
   if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
   event.preventDefault();
-  renderReplayStep(state.selectedActionIndex + (event.key === "ArrowRight" ? 1 : -1));
+  renderReplayStep(state.selectedActionIndex + (event.key === "ArrowRight" ? 1 : -1), true);
 }
 
 function getActionContribution(action) {
@@ -922,13 +937,118 @@ function getActionPayout(action) {
   return action.payout ?? (/^collected\b/i.test(action.action) ? action.amount || 0 : 0);
 }
 
-function renderReplayStep(index) {
+function getStreetContributions(actionsThroughStep, street) {
+  const contributions = new Map();
+  for (const action of actionsThroughStep) {
+    if (action.street !== street) continue;
+    const amount = getActionContribution(action);
+    if (amount <= 0) continue;
+    const contribution = contributions.get(action.player) || { amount: 0, lastAction: action };
+    contribution.amount += amount;
+    contribution.lastAction = action;
+    contributions.set(action.player, contribution);
+  }
+  return contributions;
+}
+
+function getActionVerb(action) {
+  return action?.action.match(/^(posts|calls|bets|raises|is all-in|is all in|checks|folds|shows|mucks|collected)\b/i)?.[1].toLowerCase() || "";
+}
+
+function getActionLabel(action) {
+  const labels = {
+    posts: "POST",
+    calls: "CALL",
+    bets: "BET",
+    raises: "RAISE",
+    "is all-in": "ALL-IN",
+    "is all in": "ALL-IN",
+    checks: "CHECK",
+    folds: "FOLD",
+    shows: "SHOW",
+    mucks: "MUCK",
+    collected: "WON"
+  };
+  return labels[getActionVerb(action)] || action?.action || "";
+}
+
+function getChipType(action) {
+  const verb = getActionVerb(action);
+  if (verb === "raises" || verb.startsWith("is all")) return "raise-chips";
+  if (verb === "bets") return "bet-chips";
+  if (verb === "calls") return "call-chips";
+  return "blind-chips";
+}
+
+async function playChipSound(action, actionsThroughStep) {
+  if (!state.soundEnabled) return;
+  const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextConstructor) {
+    showToast("Este navegador no admite el sonido de fichas.");
+    return;
+  }
+
+  try {
+    if (!state.audioContext || state.audioContext.state === "closed") {
+      state.audioContext = new AudioContextConstructor();
+    }
+    const context = state.audioContext;
+    if (context.state === "suspended") await context.resume();
+
+    const isRaise = /^raises\b/i.test(action.action);
+    const raiseCount = actionsThroughStep.filter(item => /^raises\b/i.test(item.action)).length;
+    const clickCount = isRaise ? Math.min(7, 3 + raiseCount) : 2;
+    const volume = isRaise ? Math.min(0.09, 0.052 + (raiseCount - 1) * 0.008) : 0.03;
+
+    for (let clickIndex = 0; clickIndex < clickCount; clickIndex++) {
+      const startAt = context.currentTime + clickIndex * 0.058;
+      const sampleCount = Math.floor(context.sampleRate * 0.045);
+      const buffer = context.createBuffer(1, sampleCount, context.sampleRate);
+      const samples = buffer.getChannelData(0);
+      for (let sampleIndex = 0; sampleIndex < sampleCount; sampleIndex++) {
+        samples[sampleIndex] = (Math.random() * 2 - 1) * (1 - sampleIndex / sampleCount);
+      }
+
+      const noise = context.createBufferSource();
+      noise.buffer = buffer;
+      const filter = context.createBiquadFilter();
+      filter.type = "highpass";
+      filter.frequency.value = 1050 + Math.random() * 450;
+      const noiseEnvelope = context.createGain();
+      noiseEnvelope.gain.setValueAtTime(volume, startAt);
+      noiseEnvelope.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.045);
+      noise.connect(filter).connect(noiseEnvelope).connect(context.destination);
+      noise.start(startAt);
+      noise.stop(startAt + 0.05);
+
+      const tone = context.createOscillator();
+      tone.type = "triangle";
+      tone.frequency.setValueAtTime(1500 + Math.random() * 500, startAt);
+      tone.frequency.exponentialRampToValueAtTime(520, startAt + 0.045);
+      const toneEnvelope = context.createGain();
+      toneEnvelope.gain.setValueAtTime(volume * 0.55, startAt);
+      toneEnvelope.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.045);
+      tone.connect(toneEnvelope).connect(context.destination);
+      tone.start(startAt);
+      tone.stop(startAt + 0.05);
+    }
+  } catch (error) {
+    console.error("No se pudo reproducir el sonido de fichas.", error);
+    showToast("No se pudo reproducir el sonido de fichas.");
+  }
+}
+
+function renderReplayStep(index, playSound = false) {
   if (!state.selected) return;
   const hand = state.selected;
   const actions = hand.actions || [];
   state.selectedActionIndex = Math.max(-1, Math.min(index, actions.length - 1));
   const action = actions[state.selectedActionIndex];
   const street = action?.street || "Preflop";
+  const actionsThroughStep = actions.slice(0, state.selectedActionIndex + 1);
+  if (playSound && action && /^(?:bets|raises)\b/i.test(action.action)) {
+    void playChipSound(action, actionsThroughStep);
+  }
   const boardCounts = { Preflop: 0, FLOP: 3, TURN: 4, RIVER: 5, Showdown: 5 };
   const board = hand.boardCards || [];
   const visibleCount = Math.min(boardCounts[street] ?? 0, board.length);
@@ -954,6 +1074,7 @@ function renderReplayStep(index) {
   });
   const heroCards = hand.holeCards || [];
   const heroIndex = Math.max(0, state.replayPlayers.findIndex(player => player.name === hand.hero));
+  const streetContributions = getStreetContributions(actionsThroughStep, street);
   document.querySelector("#replay-seats").innerHTML = state.replayPlayers.map((player, playerIndex) => {
     const angle = (2 * Math.PI * (playerIndex - heroIndex) / Math.max(state.replayPlayers.length, 1)) + Math.PI / 2;
     const x = 50 + 43 * Math.cos(angle);
@@ -964,34 +1085,20 @@ function renderReplayStep(index) {
     const isActing = action?.player === player.name;
     const contribution = isActing ? getActionContribution(action) : 0;
     const payout = isActing ? getActionPayout(action) : 0;
-    const actionVerb = isActing
-      ? action.action.match(/^(posts|calls|bets|raises|is all-in|is all in|checks|folds|shows|mucks|collected)\b/i)?.[1].toLowerCase() || ""
-      : "";
-    const actionLabel = {
-      posts: "POST",
-      calls: "CALL",
-      bets: "BET",
-      raises: "RAISE",
-      "is all-in": "ALL-IN",
-      "is all in": "ALL-IN",
-      checks: "CHECK",
-      folds: "FOLD",
-      shows: "SHOW",
-      mucks: "MUCK",
-      collected: "WON"
-    }[actionVerb] || (isActing ? action.action : "");
-    const chipType = actionVerb === "raises" ? "raise-chips"
-      : actionVerb === "bets" ? "bet-chips"
-        : actionVerb === "calls" ? "call-chips" : "blind-chips";
-    const chipCount = contribution > 0
-      ? Math.max(1, Math.min(5, Math.ceil(contribution / (hand.bigBlind || contribution))))
-      : 0;
     const actionPlacement = y < 24 ? "south" : y > 76 ? "north" : x < 50 ? "east" : "west";
-    const actionAmount = contribution > 0 ? contribution : payout;
-    const actionBadge = isActing
-      ? `<div class="seat-action action-${actionPlacement}${contribution > 0 ? ` ${chipType}` : ""}" aria-label="${escapeHtml(player.name)}: ${escapeHtml(action.action)}">
-          ${chipCount ? `<span class="chip-stack">${Array.from({ length: chipCount }, () => '<span class="poker-chip"></span>').join("")}</span>` : ""}
-          <span class="chip-copy"><strong>${escapeHtml(actionLabel)}</strong>${actionAmount > 0 ? `<span>${money(actionAmount, hand.currency)}</span>` : ""}</span>
+    const streetContribution = streetContributions.get(player.name);
+    const chipCount = streetContribution
+      ? Math.max(1, Math.min(5, Math.ceil(streetContribution.amount / (hand.bigBlind || streetContribution.amount))))
+      : 0;
+    const betStack = streetContribution
+      ? `<div class="seat-bet-stack action-${actionPlacement} ${getChipType(streetContribution.lastAction)}" role="img" aria-label="${escapeHtml(player.name)} aportó ${money(streetContribution.amount, hand.currency)} esta calle">
+          <span class="chip-stack" aria-hidden="true">${Array.from({ length: chipCount }, () => '<span class="poker-chip"></span>').join("")}</span>
+          <span class="bet-stack-copy"><strong>${escapeHtml(getActionLabel(streetContribution.lastAction))}</strong><span>${money(streetContribution.amount, hand.currency)}</span></span>
+        </div>`
+      : "";
+    const actionBadge = isActing && contribution <= 0
+      ? `<div class="seat-current-action" aria-label="${escapeHtml(player.name)}: ${escapeHtml(action.action)}">
+          <strong>${escapeHtml(getActionLabel(action))}</strong>${payout > 0 ? `<span>${money(payout, hand.currency)}</span>` : ""}
         </div>`
       : "";
     const holeCards = isHero ? heroCards : revealedCards.get(player.name) || [];
@@ -1004,12 +1111,13 @@ function renderReplayStep(index) {
     const remaining = Number.isFinite(player.stack)
       ? money(player.stack - committed, hand.currency)
       : "Stack —";
-    return `<div class="replay-seat${isHero ? " hero-seat" : ""}${action?.player === player.name ? " active-seat" : ""}${/folds/i.test(lastAction?.action || "") ? " folded-seat" : ""}" style="--seat-x:${x.toFixed(1)}%;--seat-y:${y.toFixed(1)}%" data-player-index="${playerIndex}">
+    return `<div class="replay-seat${isHero ? " hero-seat" : ""}${isActing ? " active-seat" : ""}${/folds/i.test(lastAction?.action || "") ? " folded-seat" : ""}" style="--seat-x:${x.toFixed(1)}%;--seat-y:${y.toFixed(1)}%" data-player-index="${playerIndex}">
       <div class="seat-name">${escapeHtml(player.name)}${player.position ? `<span class="seat-position">${escapeHtml(player.position)}</span>` : ""}</div>
       <div class="seat-stack">${escapeHtml(remaining)}</div>
       <div class="seat-cards">${cards}</div>
+      ${betStack}
       ${actionBadge}
-      ${lastAction && !isActing ? `<div class="seat-last-action">${escapeHtml(lastAction.action)}</div>` : ""}
+      ${lastAction && !isActing && !streetContribution ? `<div class="seat-last-action">${escapeHtml(lastAction.action)}</div>` : ""}
     </div>`;
   }).join("");
   document.querySelectorAll(".replay-action").forEach((button, actionIndex) => {
@@ -1045,7 +1153,12 @@ elements.periodDate.addEventListener("change", () => {
   }
   render();
 });
-elements.preflopPosition.addEventListener("change", renderPreflopChart);
+elements.preflopTabs.addEventListener("click", event => {
+  const button = event.target.closest("[data-position]");
+  if (!button) return;
+  state.preflopPosition = button.dataset.position;
+  renderPreflopChart();
+});
 elements.themeToggle.addEventListener("click", () => {
   const nextTheme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   applyTheme(nextTheme);
