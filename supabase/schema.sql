@@ -42,6 +42,19 @@ create table public.hand_owners (
   foreign key (group_id, owner_id) references public.group_members (group_id, user_id) on delete cascade
 );
 
+create table public.hand_annotations (
+  group_id uuid not null,
+  hand_key text not null,
+  user_id uuid not null,
+  markers text[] not null default '{}',
+  note text not null default '' check (char_length(note) <= 2000),
+  updated_at timestamptz not null default now(),
+  primary key (group_id, hand_key, user_id),
+  foreign key (group_id, hand_key) references public.hands (group_id, hand_key) on delete cascade,
+  foreign key (group_id, user_id) references public.group_members (group_id, user_id) on delete cascade,
+  check (markers <@ array['study', 'bad_play', 'good_play']::text[])
+);
+
 create table public.chat_messages (
   id uuid primary key default gen_random_uuid(),
   group_id uuid not null references public.groups (id) on delete cascade,
@@ -55,6 +68,7 @@ create table public.chat_messages (
 create index hands_group_created_idx on public.hands (group_id, created_at desc);
 create index hands_group_owner_idx on public.hands (group_id, owner_id);
 create index hand_owners_group_owner_idx on public.hand_owners (group_id, owner_id);
+create index hand_annotations_group_hand_idx on public.hand_annotations (group_id, hand_key);
 create index chat_messages_group_created_idx on public.chat_messages (group_id, created_at);
 
 do $$
@@ -71,6 +85,12 @@ begin
       where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'hand_owners'
     ) then
       execute 'alter publication supabase_realtime add table public.hand_owners';
+    end if;
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'hand_annotations'
+    ) then
+      execute 'alter publication supabase_realtime add table public.hand_annotations';
     end if;
     if not exists (
       select 1 from pg_publication_tables
@@ -232,6 +252,7 @@ alter table public.groups enable row level security;
 alter table public.group_members enable row level security;
 alter table public.hands enable row level security;
 alter table public.hand_owners enable row level security;
+alter table public.hand_annotations enable row level security;
 alter table public.chat_messages enable row level security;
 
 create policy "Users can read profiles in their groups"
@@ -267,6 +288,23 @@ create policy "Members can attribute hands to themselves"
 on public.hand_owners for insert to authenticated
 with check (owner_id = auth.uid() and public.is_group_member(group_id));
 
+create policy "Members can read hand annotations in their groups"
+on public.hand_annotations for select to authenticated
+using (public.is_group_member(group_id));
+
+create policy "Members can create their own hand annotations"
+on public.hand_annotations for insert to authenticated
+with check (user_id = auth.uid() and public.is_group_member(group_id));
+
+create policy "Members can update their own hand annotations"
+on public.hand_annotations for update to authenticated
+using (user_id = auth.uid() and public.is_group_member(group_id))
+with check (user_id = auth.uid() and public.is_group_member(group_id));
+
+create policy "Members can delete their own hand annotations"
+on public.hand_annotations for delete to authenticated
+using (user_id = auth.uid() and public.is_group_member(group_id));
+
 create policy "Members can read group chat messages"
 on public.chat_messages for select to authenticated
 using (public.is_group_member(group_id));
@@ -290,6 +328,7 @@ grant select, update on public.profiles to authenticated;
 grant select on public.groups, public.group_members to authenticated;
 grant select, insert on public.hands to authenticated;
 grant select, insert on public.hand_owners to authenticated;
+grant select, insert, update, delete on public.hand_annotations to authenticated;
 grant select, insert on public.chat_messages to authenticated;
 revoke all on function public.is_group_member(uuid) from public;
 revoke all on function public.shares_group_with(uuid) from public;

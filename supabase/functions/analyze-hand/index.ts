@@ -58,6 +58,128 @@ function safeCards(value: unknown) {
   return value.filter((card): card is string => typeof card === "string" && /^[2-9TJQKA][shdc]$/i.test(card)).slice(0, 5);
 }
 
+type RankedFive = { category: number; kickers: number[] };
+
+const rankValues: Record<string, number> = {
+  "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "9": 9,
+  T: 10, J: 11, Q: 12, K: 13, A: 14
+};
+
+function getStraightHigh(ranks: number[]) {
+  const uniqueRanks = [...new Set(ranks)].sort((a, b) => b - a);
+  if (uniqueRanks[0] === 14) uniqueRanks.push(1);
+  for (let index = 0; index <= uniqueRanks.length - 5; index++) {
+    if (uniqueRanks[index] - uniqueRanks[index + 4] === 4) return uniqueRanks[index];
+  }
+  return 0;
+}
+
+function rankFive(cards: string[]): RankedFive {
+  const ranks = cards.map(card => rankValues[card[0].toUpperCase()]).sort((a, b) => b - a);
+  const counts = new Map<number, number>();
+  for (const rank of ranks) counts.set(rank, (counts.get(rank) || 0) + 1);
+  const groups = [...counts.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0]);
+  const isFlush = cards.every(card => card[1].toLowerCase() === cards[0][1].toLowerCase());
+  const straightHigh = getStraightHigh(ranks);
+
+  if (isFlush && straightHigh) return { category: 8, kickers: [straightHigh] };
+  if (groups[0][1] === 4) return { category: 7, kickers: [groups[0][0], groups[1][0]] };
+  if (groups[0][1] === 3 && groups[1][1] === 2) {
+    return { category: 6, kickers: [groups[0][0], groups[1][0]] };
+  }
+  if (isFlush) return { category: 5, kickers: ranks };
+  if (straightHigh) return { category: 4, kickers: [straightHigh] };
+  if (groups[0][1] === 3) {
+    return { category: 3, kickers: [groups[0][0], ...groups.slice(1).map(group => group[0]).sort((a, b) => b - a)] };
+  }
+  const pairs = groups.filter(group => group[1] === 2).map(group => group[0]).sort((a, b) => b - a);
+  if (pairs.length === 2) {
+    return { category: 2, kickers: [...pairs, groups.find(group => group[1] === 1)?.[0] || 0] };
+  }
+  if (pairs.length === 1) {
+    return {
+      category: 1,
+      kickers: [pairs[0], ...groups.filter(group => group[1] === 1).map(group => group[0]).sort((a, b) => b - a)]
+    };
+  }
+  return { category: 0, kickers: ranks };
+}
+
+function compareRankedFives(left: RankedFive, right: RankedFive) {
+  if (left.category !== right.category) return left.category - right.category;
+  for (let index = 0; index < Math.max(left.kickers.length, right.kickers.length); index++) {
+    const difference = (left.kickers[index] || 0) - (right.kickers[index] || 0);
+    if (difference) return difference;
+  }
+  return 0;
+}
+
+function rankName(rank: number) {
+  return ({ 14: "As", 13: "Rey", 12: "Dama", 11: "Jota", 10: "Diez" } as Record<number, string>)[rank] || String(rank);
+}
+
+function pluralRankName(rank: number) {
+  return ({
+    14: "Ases", 13: "Reyes", 12: "Damas", 11: "Jotas", 10: "Dieces",
+    9: "Nueves", 8: "Ochos", 7: "Sietes", 6: "Seises", 5: "Cincos",
+    4: "Cuatros", 3: "Treses", 2: "Doses"
+  } as Record<number, string>)[rank] || rankName(rank);
+}
+
+function describeRankedFive(hand: RankedFive) {
+  const [first, second] = hand.kickers;
+  switch (hand.category) {
+    case 8: return `escalera de color al ${rankName(first)}`;
+    case 7: return `póker de ${pluralRankName(first)}`;
+    case 6: return `full house: trío de ${pluralRankName(first)} y par de ${pluralRankName(second)}`;
+    case 5: return `color, carta alta ${rankName(first)}`;
+    case 4: return `escalera al ${rankName(first)}`;
+    case 3: return `trío de ${pluralRankName(first)}`;
+    case 2: return `doble par de ${pluralRankName(first)} y ${pluralRankName(second)}`;
+    case 1: return `par de ${pluralRankName(first)}`;
+    default: return `carta alta ${rankName(first)}`;
+  }
+}
+
+function getBestMadeHand(cards: string[]) {
+  if (cards.length < 5) return null;
+  const selected: string[] = [];
+  let best: RankedFive | null = null;
+  const visit = (start: number) => {
+    if (selected.length === 5) {
+      const ranked = rankFive(selected);
+      if (!best || compareRankedFives(ranked, best) > 0) best = ranked;
+      return;
+    }
+    const cardsNeeded = 5 - selected.length;
+    for (let index = start; index <= cards.length - cardsNeeded; index++) {
+      selected.push(cards[index]);
+      visit(index + 1);
+      selected.pop();
+    }
+  };
+  visit(0);
+  return best ? describeRankedFive(best) : null;
+}
+
+function getHeroMadeHands(holeCards: string[], board: JsonObject) {
+  if (holeCards.length !== 2) return [];
+  const result: Array<{ street: string; madeHand: string }> = [];
+  const streets = [
+    { street: "Flop", cards: safeCards(board.flop), expected: 3 },
+    { street: "Turn", cards: safeCards(board.turn), expected: 1 },
+    { street: "River", cards: safeCards(board.river), expected: 1 }
+  ];
+  const boardCards: string[] = [];
+  for (const item of streets) {
+    if (item.cards.length !== item.expected) break;
+    boardCards.push(...item.cards);
+    const madeHand = getBestMadeHand([...holeCards, ...boardCards]);
+    if (madeHand) result.push({ street: item.street, madeHand });
+  }
+  return result;
+}
+
 function safeAction(value: unknown) {
   if (typeof value !== "string") return { action: "acción desconocida", shownCards: [] as string[] };
   const actionMatch = value.match(/^(posts\s+(?:the\s+)?(?:small blind|big blind ante|big blind|ante|straddle|dead blind)|calls|bets|raises|collected|shows|mucks|folds|checks|is\s+all[\s-]in)\b/i);
@@ -117,7 +239,8 @@ function anonymizeHand(value: unknown) {
     bigBlind: safeNumber(hand.bigBlind),
     hero: {
       position: positionLabels.get(heroName) || null,
-      holeCards
+      holeCards,
+      madeHandByStreet: getHeroMadeHands(holeCards, board)
     },
     players: players.map(player => ({
       player: labelFor(player.name),
@@ -201,6 +324,7 @@ Deno.serve(async request => {
       "Actuá como entrenador educativo de No-Limit Hold'em y respondé en español rioplatense, con claridad y concisión.",
       "Organizá la respuesta con estos títulos: Contexto, Preflop, Flop, Turn, River y Conclusión.",
       "En Contexto, resumí solo los datos relevantes que estén disponibles, como la posición de Hero, stacks, cartas y dinámica de la mano.",
+      "Usá hero.madeHandByStreet como cálculo de la mejor mano hecha por Hero en cada calle; al analizar flop, turn y river, nombrá esa combinación cuando esté disponible y no la contradigas.",
       "En cada calle donde Hero haya tomado decisiones, analizá cada una en orden y evaluá si te parece buena, dudosa o mejorable, explicando por qué según la posición, cartas conocidas, board visible, acciones previas, cantidad de rivales, pozo, apuestas y stacks disponibles en ese momento.",
       "No describas acciones de rivales salvo que ayuden a explicar una decisión de Hero. Si Hero no tomó decisiones en una calle, omití esa sección; no inventes calles ni acciones.",
       "En la Conclusión, resumí la decisión más importante y ofrecé una alternativa concreta solo si los datos permiten justificarla.",

@@ -111,6 +111,14 @@ tbody tr:hover { background: #f8fbf9; }
 .profit.negative { color: #cc6056; }
 .profit.neutral { color: #798680; }
 .row-arrow { color: #a7b1ac; font-size: 15px; }
+.hand-row-controls { display: flex; align-items: center; gap: 5px; max-width: 280px; }
+.hand-markers { display: flex; flex-wrap: wrap; gap: 3px; }
+.hand-marker { min-height: 21px; padding: 2px 5px; border: 1px solid #e1e9e3; border-radius: 4px; background: #fff; color: #748179; cursor: pointer; font-size: 8px; white-space: nowrap; }
+.hand-marker.group-marker-active { border-color: #b7d5c1; color: #387650; }
+.hand-marker.own-marker-active { background: #e7f3eb; border-color: #77b18a; color: #276843; font-weight: 700; }
+.hand-note-button { position: relative; width: 25px; height: 25px; flex: 0 0 25px; border: 1px solid #e1e9e3; border-radius: 5px; background: #fff; color: #547561; cursor: pointer; font-size: 14px; }
+.hand-note-button:hover, .hand-marker:hover { border-color: #8dbb9a; background: #f0f7f2; }
+.hand-note-button span { position: absolute; top: -6px; right: -6px; min-width: 13px; height: 13px; display: grid; place-items: center; padding: 0 3px; border-radius: 8px; background: #3a8b5d; color: #fff; font: 7px "DM Mono", monospace; }
 .empty-state { min-height: 270px; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; padding: 30px 15px; }
 .empty-state[hidden] { display: none; }
 .empty-icon { color: #5ba37a; background: #eff7f1; display: grid; place-items: center; width: 39px; height: 39px; border-radius: 11px; font-size: 20px; margin-bottom: 13px; }
@@ -155,6 +163,27 @@ tbody tr:hover { background: #f8fbf9; }
 .profile-card-position { color: #317b54; }
 .profiles-empty { color: #89968f; font-size: 11px; }
 .profile-dialog { width: min(560px, calc(100vw - 28px)); max-height: min(86vh, 760px); overflow-y: auto; }
+.hand-annotation-dialog { width: min(620px, calc(100vw - 28px)); max-height: min(86vh, 760px); overflow-y: auto; }
+.hand-annotation-dialog .dialog-title { margin-top: 16px; }
+.hand-annotation-note { margin: 0 0 16px; color: #78857f; font-size: 11px; line-height: 1.6; }
+.hand-marker-options { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; padding: 11px; border: 1px solid var(--line); border-radius: 6px; }
+.hand-marker-options legend { padding: 0 5px; color: #748179; font-size: 10px; font-weight: 600; }
+.hand-marker-options label { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; border: 1px solid #e1e9e3; border-radius: 5px; background: #fafcfb; color: #52615a; cursor: pointer; font-size: 10px; }
+.hand-marker-options input { accent-color: #358257; }
+.hand-note-field { display: grid; gap: 6px; color: #66736d; font-size: 10px; font-weight: 600; }
+.hand-note-field textarea { width: 100%; min-height: 96px; padding: 9px 10px; border: 1px solid #e2e9e4; border-radius: 5px; outline-color: #93c4a5; color: var(--ink); background: #fff; font: 11px/1.5 "DM Sans", sans-serif; resize: vertical; }
+.hand-note-field textarea::placeholder { color: #aab3af; }
+.hand-annotation-footer { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; }
+.hand-annotation-footer [role="status"] { color: #4a825c; font-size: 10px; }
+.hand-annotation-footer [role="status"]:empty { display: none; }
+.hand-group-notes { margin-top: 19px; }
+.hand-group-notes h3 { margin: 0 0 9px; color: var(--ink); font-size: 12px; }
+.hand-group-note { margin-top: 7px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: #f8faf9; }
+.hand-group-note-author { color: #387650; font-size: 10px; font-weight: 700; }
+.hand-group-note-markers { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.hand-group-note-markers span { padding: 2px 5px; border-radius: 3px; background: #e7f3eb; color: #387650; font-size: 8px; }
+.hand-group-note p, .hand-group-notes-empty { margin: 6px 0 0; color: #53615b; font-size: 11px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.hand-group-notes-empty { color: #929d98; }
 .profile-dialog #profile-dialog-content { padding-top: 18px; }
 .profile-identity { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; }
 .profile-dialog-avatar { width: 64px; height: 64px; display: grid; flex: 0 0 64px; place-items: center; overflow: hidden; border-radius: 50%; background: #e7f3ec; color: #277450; font-size: 24px; font-weight: 700; }
@@ -274,8 +303,8 @@ tbody tr:hover { background: #f8fbf9; }
 .poker-table { width: 100%; height: min(62vh, 590px); min-height: 370px; padding: 12px; border-radius: 50% / 48%; background: linear-gradient(135deg, #755239, #3f2b1d 50%, #79573a); box-shadow: 0 16px 30px #14251c26, inset 0 1px 2px #ffffff55; }
 .table-rail { position: relative; width: 100%; height: 100%; border: 3px solid #98734e; border-radius: inherit; background: radial-gradient(ellipse at 50% 43%, #277b58, #15553f 78%); box-shadow: inset 0 0 0 2px #0a3f2c88, inset 0 0 45px #0c422d; }
 .replay-pot { position: absolute; z-index: 1; left: 50%; top: 34%; transform: translate(-50%, -50%); padding: 6px 11px; border: 1px solid #ffffff30; border-radius: 20px; background: #0d3428b8; color: #d4ebde; font: 10px "DM Mono", monospace; white-space: nowrap; }
-.replay-board { position: absolute; z-index: 1; left: 50%; top: 51%; transform: translate(-50%, -50%); display: flex; justify-content: center; gap: 5px; min-height: 48px; }
-.replay-board .playing-card { width: 36px; height: 50px; border-radius: 4px; font-size: 13px; }
+.replay-board { position: absolute; z-index: 1; left: 50%; top: 51%; transform: translate(-50%, -50%); display: flex; justify-content: center; gap: 6px; min-height: 58px; }
+.replay-board .playing-card { width: 42px; height: 58px; border-radius: 4px; font-size: 15px; }
 .replay-board .playing-card.dim { background: #e8eeea; }
 .chip-pile { display: flex; align-items: center; gap: 8px; min-width: 116px; padding: 5px 9px; border: 1px solid #ffffff35; border-radius: 6px; background: #12392bd9; box-shadow: 0 4px 10px #0d241c4d; color: #e4eee8; }
 .chip-stack { height: 24px; display: flex; align-items: flex-end; padding-bottom: 1px; }
@@ -308,8 +337,8 @@ tbody tr:hover { background: #f8fbf9; }
 .seat-position { display: inline-block; margin-top: 2px; padding: 1px 4px; border-radius: 3px; background: #ffffff14; color: #c1d5ca; font: 8px "DM Mono", monospace; text-transform: uppercase; }
 .seat-button { position: absolute; z-index: 2; top: -7px; right: -7px; width: 18px; height: 18px; display: grid; place-items: center; border: 1px solid #fff; border-radius: 50%; background: #f0c85c; color: #263124; box-shadow: 0 2px 6px #0005; font: 700 8px "DM Mono", monospace; }
 .seat-stack { margin-top: 3px; color: #bbd0c5; font: 9px "DM Mono", monospace; }
-.seat-cards { height: 25px; display: flex; justify-content: center; gap: 2px; margin-top: 5px; }
-.seat-cards .playing-card { width: 18px; height: 24px; border-radius: 3px; font-size: 8px; }
+.seat-cards { height: 31px; display: flex; justify-content: center; gap: 3px; margin-top: 5px; }
+.seat-cards .playing-card { width: 22px; height: 30px; border-radius: 3px; font-size: 10px; }
 .seat-cards .playing-card.dim { background: linear-gradient(145deg, #dce6df, #bdcfc3); color: #63806e; border-color: #edf5ef; }
 .seat-last-action { overflow: hidden; margin-top: 5px; color: #b8d5c5; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
 .replay-now { display: flex; align-items: baseline; gap: 10px; min-height: 35px; padding: 10px 5px 0; color: #52605a; font-size: 11px; }
@@ -361,8 +390,8 @@ tbody tr:hover { background: #f8fbf9; }
   .poker-table { width: 100%; height: 100%; min-height: 240px; padding: 7px; }
   .table-rail { border-width: 2px; }
   .replay-pot { top: 31%; font-size: 8px; }
-  .replay-board { top: 49%; gap: 3px; }
-  .replay-board .playing-card { width: 27px; height: 37px; font-size: 10px; }
+  .replay-board { top: 49%; gap: 4px; min-height: 44px; }
+  .replay-board .playing-card { width: 32px; height: 44px; font-size: 11px; }
   .chip-pile { min-width: 94px; gap: 6px; padding: 4px 6px; }
   .poker-chip { width: 18px; height: 18px; flex-basis: 18px; margin-left: -8px; }
   .chip-stack { height: 20px; }
@@ -372,8 +401,8 @@ tbody tr:hover { background: #f8fbf9; }
   .seat-position { margin-top: 1px; font-size: 7px; }
   .seat-button { top: -5px; right: -5px; width: 15px; height: 15px; font-size: 7px; }
   .seat-stack { font-size: 8px; }
-  .seat-cards { height: 19px; margin-top: 3px; }
-  .seat-cards .playing-card { width: 14px; height: 19px; font-size: 7px; }
+  .seat-cards { height: 24px; gap: 2px; margin-top: 3px; }
+  .seat-cards .playing-card { width: 17px; height: 23px; font-size: 8px; }
   .seat-bet-stack { gap: 3px; max-width: 100px; padding: 3px 5px; }
   .seat-bet-stack .poker-chip { width: 13px; height: 13px; flex-basis: 13px; margin-left: -5px; }
   .seat-bet-stack .chip-stack { height: 15px; }
@@ -505,6 +534,22 @@ tbody tr:hover { background: #f8fbf9; }
 :root[data-theme="dark"] .profile-card { background: #17231d; border-color: #35463d; color: #e6eee9; }
 :root[data-theme="dark"] .profile-card:hover { border-color: #4b785a; }
 :root[data-theme="dark"] .profile-card-avatar, :root[data-theme="dark"] .profile-dialog-avatar { background: #21372a; color: #a8d7b6; }
+:root[data-theme="dark"] .hand-marker, :root[data-theme="dark"] .hand-note-button { background: #1b2922; border-color: #34443b; color: #b2c2b8; }
+:root[data-theme="dark"] .hand-marker.group-marker-active { border-color: #49765a; color: #a8d7b6; }
+:root[data-theme="dark"] .hand-marker.own-marker-active { background: #294631; border-color: #5e9d72; color: #c4e7ce; }
+:root[data-theme="dark"] .hand-note-button:hover, :root[data-theme="dark"] .hand-marker:hover { background: #243a2c; border-color: #5a8b67; }
+:root[data-theme="dark"] .hand-annotation-note, :root[data-theme="dark"] .hand-marker-options legend { color: #a1afa7; }
+:root[data-theme="dark"] .hand-marker-options { border-color: var(--line); }
+:root[data-theme="dark"] .hand-marker-options label { background: #1b2922; border-color: #34443b; color: #d3ded7; }
+:root[data-theme="dark"] .hand-note-field { color: #a1afa7; }
+:root[data-theme="dark"] .hand-note-field textarea { background: #111a16; border-color: #35463d; color: #e6eee9; }
+:root[data-theme="dark"] .hand-note-field textarea::placeholder { color: #78877e; }
+:root[data-theme="dark"] .hand-group-notes h3 { color: #e6eee9; }
+:root[data-theme="dark"] .hand-group-note { background: #1d2b24; border-color: #35463d; }
+:root[data-theme="dark"] .hand-group-note-author, :root[data-theme="dark"] .hand-group-note-markers span { color: #a8d7b6; }
+:root[data-theme="dark"] .hand-group-note-markers span { background: #294631; }
+:root[data-theme="dark"] .hand-group-note p { color: #d3ded7; }
+:root[data-theme="dark"] .hand-group-notes-empty { color: #9aa9a1; }
 :root[data-theme="dark"] .profile-card-nick, :root[data-theme="dark"] .profile-card-stats,
 :root[data-theme="dark"] .profile-stats-note, :root[data-theme="dark"] .profile-poker-name,
 :root[data-theme="dark"] .profile-metric > span, :root[data-theme="dark"] .profile-metric small,

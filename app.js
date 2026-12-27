@@ -6,6 +6,11 @@ const LEGACY_STORAGE_KEY = "river-nlh-hands-v1";
 const THEME_STORAGE_KEY = "river-nlh-theme-v1";
 const PROFILE_AVATAR_BUCKET = "river-avatars";
 const MAX_AVATAR_SIZE = 2 * 1024 * 1024;
+const HAND_MARKERS = [
+  { id: "study", label: "Para estudiar", shortLabel: "Estudiar" },
+  { id: "bad_play", label: "Mal jugada", shortLabel: "Mal jugada" },
+  { id: "good_play", label: "Bien jugada", shortLabel: "Bien jugada" }
+];
 const HANDS_PAGE_SIZE = 500;
 const HANDS_UPLOAD_BATCH_SIZE = 200;
 const AVATAR_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"];
@@ -23,6 +28,7 @@ const state = {
   localHands: loadHands(),
   selected: null,
   replayPlayers: [],
+  replayActions: [],
   selectedActionIndex: -1,
   soundEnabled: true,
   audioContext: null,
@@ -31,6 +37,9 @@ const state = {
   user: null,
   group: null,
   profiles: [],
+  handAnnotations: [],
+  selectedAnnotationHand: null,
+  handAnnotationSaving: false,
   chatMessages: [],
   chatHandKey: "",
   chatError: "",
@@ -101,6 +110,13 @@ const elements = {
   handCount: document.querySelector("#hand-count"),
   showingCount: document.querySelector("#showing-count"),
   handsBody: document.querySelector("#hands-body"),
+  handAnnotationDialog: document.querySelector("#hand-annotation-dialog"),
+  handAnnotationClose: document.querySelector("#close-hand-annotation"),
+  handAnnotationTitle: document.querySelector("#hand-annotation-title"),
+  handAnnotationForm: document.querySelector("#hand-annotation-form"),
+  handAnnotationText: document.querySelector("#hand-annotation-text"),
+  handAnnotationStatus: document.querySelector("#hand-annotation-status"),
+  handGroupNotes: document.querySelector("#hand-group-notes"),
   emptyState: document.querySelector("#empty-state"),
   search: document.querySelector("#search-input"),
   sort: document.querySelector("#sort-select"),
@@ -195,6 +211,27 @@ async function fetchGroupHands() {
   });
 }
 
+async function fetchGroupHandAnnotations() {
+  const rows = [];
+  for (let offset = 0; ; offset += HANDS_PAGE_SIZE) {
+    const { data, error } = await state.supabase
+      .from("hand_annotations")
+      .select("group_id, hand_key, user_id, markers, note, updated_at")
+      .eq("group_id", state.group.id)
+      .order("hand_key", { ascending: true })
+      .order("user_id", { ascending: true })
+      .range(offset, offset + HANDS_PAGE_SIZE - 1);
+    if (error) throw error;
+    rows.push(...data);
+    if (data.length < HANDS_PAGE_SIZE) break;
+  }
+  state.handAnnotations = rows.map(annotation => ({
+    ...annotation,
+    markers: Array.isArray(annotation.markers) ? annotation.markers : [],
+    note: typeof annotation.note === "string" ? annotation.note : ""
+  }));
+}
+
 async function fetchGroupMessages() {
   const { data, error } = await state.supabase
     .from("chat_messages")
@@ -241,6 +278,7 @@ async function fetchGroupProfiles() {
 async function refreshGroupData() {
   await fetchGroupProfiles();
   await fetchGroupHands();
+  await fetchGroupHandAnnotations();
   try {
     await fetchGroupMessages();
   } catch (error) {
@@ -255,7 +293,7 @@ function scheduleGroupHandsRefresh() {
   state.handsRefreshTimer = setTimeout(() => {
     state.handsRefreshTimer = null;
     if (!state.group) return;
-    fetchGroupHands().then(render).catch(error => {
+    Promise.all([fetchGroupHands(), fetchGroupHandAnnotations()]).then(render).catch(error => {
       console.error("No se pudieron actualizar las manos del grupo.", error);
       showToast("No se pudieron actualizar las manos compartidas.");
     });
@@ -282,6 +320,14 @@ function subscribeToGroup() {
       filter: `group_id=eq.${state.group.id}`
     }, payload => {
       if (payload.eventType === "INSERT" && payload.new?.owner_id === state.user?.id) return;
+      scheduleGroupHandsRefresh();
+    })
+    .on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "hand_annotations",
+      filter: `group_id=eq.${state.group.id}`
+    }, () => {
       scheduleGroupHandsRefresh();
     })
     .on("postgres_changes", {
@@ -347,6 +393,7 @@ async function initializeWorkspace(session) {
       state.group = null;
       state.profiles = [];
       state.hands = [];
+      state.handAnnotations = [];
       state.chatMessages = [];
       state.chatError = "";
       setMessage(elements.groupMessage, "");
@@ -363,6 +410,7 @@ async function initializeWorkspace(session) {
 
     await fetchGroupProfiles();
     await fetchGroupHands();
+    await fetchGroupHandAnnotations();
     try {
       await fetchGroupMessages();
     } catch (error) {
@@ -420,6 +468,7 @@ async function initializeApp() {
       state.group = null;
       state.profiles = [];
       state.hands = [];
+      state.handAnnotations = [];
       state.chatMessages = [];
       state.chatHandKey = "";
       state.chatError = "";
@@ -667,7 +716,12 @@ function cleanPlayer(value) {
 }
 
 function parseCards(text) {
-  return (text.match(/(?:10|[2-9TJQKA])[shdc]/gi) || []).map(card => card[0].toUpperCase() === "1" ? `T${card.slice(-1).toLowerCase()}` : `${card.slice(0, -1).toUpperCase()}${card.slice(-1).toLowerCase()}`);
+  const cardText = String(text).match(/\[([^\]]+)\]/)?.[1] || String(text);
+  return [...cardText.matchAll(/(?:^|[^a-z0-9])((?:10|[2-9TJQKA])[shdc])(?=$|[^a-z0-9])/gi)]
+    .map(match => {
+      const card = match[1];
+      return card[0].toUpperCase() === "1" ? `T${card.slice(-1).toLowerCase()}` : `${card.slice(0, -1).toUpperCase()}${card.slice(-1).toLowerCase()}`;
+    });
 }
 
 function handBlocks(text) {
@@ -1020,6 +1074,144 @@ function getVisibleHands(profileHands = getProfileHands()) {
   });
 }
 
+function getHandAnnotations(handKey) {
+  return state.handAnnotations.filter(annotation => annotation.hand_key === handKey);
+}
+
+function getOwnHandAnnotation(handKey) {
+  return getHandAnnotations(handKey).find(annotation => annotation.user_id === state.user?.id) || null;
+}
+
+function renderHandRowControls(hand) {
+  const annotations = getHandAnnotations(hand.id);
+  const own = annotations.find(annotation => annotation.user_id === state.user?.id);
+  const notesCount = annotations.filter(annotation => annotation.note.trim()).length;
+  const markerButtons = HAND_MARKERS.map(marker => {
+    const ownActive = own?.markers.includes(marker.id) || false;
+    const groupActive = annotations.some(annotation => annotation.markers.includes(marker.id));
+    const title = ownActive
+      ? `Quitar tu marcador: ${marker.label}`
+      : groupActive
+        ? `${marker.label} está marcado por alguien del grupo; clic para agregar el tuyo`
+        : `Agregar marcador: ${marker.label}`;
+    return `<button class="hand-marker${groupActive ? " group-marker-active" : ""}${ownActive ? " own-marker-active" : ""}" type="button" data-hand-key="${escapeHtml(hand.id)}" data-hand-marker="${marker.id}" aria-pressed="${ownActive}" title="${title}"${state.handAnnotationSaving ? " disabled" : ""}>${marker.shortLabel}</button>`;
+  }).join("");
+  const noteLabel = notesCount
+    ? `Ver las ${notesCount} notas de esta mano`
+    : "Agregar una nota a esta mano";
+  return `<div class="hand-row-controls">
+    <div class="hand-markers">${markerButtons}</div>
+    <button class="hand-note-button" type="button" data-hand-note-key="${escapeHtml(hand.id)}" aria-label="${noteLabel}" title="${noteLabel}">✎${notesCount ? `<span>${notesCount}</span>` : ""}</button>
+  </div>`;
+}
+
+function renderHandAnnotationDialog(hand) {
+  state.selectedAnnotationHand = hand;
+  const own = getOwnHandAnnotation(hand.id);
+  elements.handAnnotationTitle.textContent = `Anotar mano #${hand.id}`;
+  elements.handAnnotationText.value = own?.note || "";
+  elements.handAnnotationForm.querySelectorAll('input[name="hand-marker"]').forEach(input => {
+    input.checked = Boolean(own?.markers.includes(input.value));
+  });
+  elements.handAnnotationStatus.textContent = "";
+  const annotations = getHandAnnotations(hand.id).filter(annotation => annotation.note.trim() || annotation.markers.length);
+  elements.handGroupNotes.innerHTML = annotations.length
+    ? annotations.map(annotation => {
+      const markerLabels = annotation.markers
+        .map(markerId => HAND_MARKERS.find(marker => marker.id === markerId)?.label)
+        .filter(Boolean);
+      return `<article class="hand-group-note">
+        <div class="hand-group-note-author">${escapeHtml(profileName(annotation.user_id))}</div>
+        ${markerLabels.length ? `<div class="hand-group-note-markers">${markerLabels.map(label => `<span>${escapeHtml(label)}</span>`).join("")}</div>` : ""}
+        ${annotation.note.trim() ? `<p>${escapeHtml(annotation.note)}</p>` : ""}
+      </article>`;
+    }).join("")
+    : `<p class="hand-group-notes-empty">Todavía no hay aportes para esta mano.</p>`;
+  if (!elements.handAnnotationDialog.open) elements.handAnnotationDialog.showModal();
+}
+
+async function saveHandAnnotation(hand, markers, note, fromDialog = false) {
+  if (state.handAnnotationSaving) return;
+  if (!state.group || !state.user) {
+    showToast("Iniciá sesión en un grupo para guardar marcadores y notas.");
+    return;
+  }
+  const safeMarkers = HAND_MARKERS
+    .filter(marker => markers.includes(marker.id))
+    .map(marker => marker.id);
+  const safeNote = String(note || "").trim();
+  if (safeNote.length > 2000) {
+    elements.handAnnotationStatus.textContent = "La nota no puede superar los 2000 caracteres.";
+    return;
+  }
+
+  state.handAnnotationSaving = true;
+  elements.handAnnotationForm.querySelectorAll("input, textarea, button[type='submit']").forEach(control => {
+    control.disabled = true;
+  });
+  elements.handsBody.querySelectorAll("[data-hand-marker]").forEach(button => {
+    button.disabled = true;
+  });
+  if (fromDialog) elements.handAnnotationStatus.textContent = "Guardando...";
+  try {
+    const existing = getOwnHandAnnotation(hand.id);
+    if (!safeMarkers.length && !safeNote) {
+      if (existing) {
+        const { error } = await state.supabase
+          .from("hand_annotations")
+          .delete()
+          .eq("group_id", state.group.id)
+          .eq("hand_key", hand.id)
+          .eq("user_id", state.user.id);
+        if (error) throw error;
+      }
+    } else {
+      const { error } = await state.supabase
+        .from("hand_annotations")
+        .upsert({
+          group_id: state.group.id,
+          hand_key: hand.id,
+          user_id: state.user.id,
+          markers: safeMarkers,
+          note: safeNote,
+          updated_at: new Date().toISOString()
+        }, { onConflict: "group_id,hand_key,user_id" });
+      if (error) throw error;
+    }
+    await fetchGroupHandAnnotations();
+    render();
+    if (elements.handAnnotationDialog.open && state.selectedAnnotationHand?.id === hand.id) {
+      renderHandAnnotationDialog(hand);
+      elements.handAnnotationStatus.textContent = "Guardado y compartido con el grupo.";
+    } else {
+      showToast("Marcador actualizado para el grupo.");
+    }
+  } catch (error) {
+    console.error("No se pudo guardar la anotación de la mano.", error);
+    const message = error instanceof Error ? error.message : "Error desconocido.";
+    if (fromDialog) elements.handAnnotationStatus.textContent = `No se pudo guardar: ${message}`;
+    showToast(`No se pudo guardar la anotación. ${message}`);
+  } finally {
+    state.handAnnotationSaving = false;
+    elements.handAnnotationForm.querySelectorAll("input, textarea, button[type='submit']").forEach(control => {
+      control.disabled = false;
+    });
+    elements.handsBody.querySelectorAll("[data-hand-marker]").forEach(button => {
+      button.disabled = false;
+    });
+  }
+}
+
+function toggleHandMarker(handKey, markerId) {
+  const hand = state.hands.find(item => item.id === handKey);
+  if (!hand || !HAND_MARKERS.some(marker => marker.id === markerId)) return;
+  const own = getOwnHandAnnotation(handKey);
+  const markers = new Set(own?.markers || []);
+  if (markers.has(markerId)) markers.delete(markerId);
+  else markers.add(markerId);
+  void saveHandAnnotation(hand, [...markers], own?.note || "");
+}
+
 function render() {
   renderProfiles();
   updateTableSizeFilter();
@@ -1070,7 +1262,7 @@ function render() {
       <td class="date-cell">${escapeHtml(formatDate(hand.date))}</td>
       <td><div class="table-cell">${escapeHtml(hand.table)}</div><div class="stakes">${escapeHtml(hand.stakes)}</div></td>
       <td>${boardMarkup(hand)}</td>
-      <td><span class="profit ${profitClass}">${money(hand.profit, hand.currency)}</span></td><td class="row-arrow">›</td>
+      <td><span class="profit ${profitClass}">${money(hand.profit, hand.currency)}</span></td><td>${renderHandRowControls(hand)}</td>
     </tr>`;
   }).join("");
   elements.clear.hidden = !state.hands.some(hand => hand.ownerIds.includes(state.user.id));
@@ -1647,6 +1839,7 @@ function scheduleBeaver() {
 function showHand(hand) {
   state.selected = hand;
   state.selectedActionIndex = -1;
+  state.replayActions = getReplayActions(hand);
   const players = Array.isArray(hand.players) ? [...hand.players] : [];
   for (const action of hand.actions) {
     if (!players.some(player => player.name === action.player)) {
@@ -1704,8 +1897,8 @@ function showHand(hand) {
     const action = event.target.closest("[data-action-index]");
     if (action) renderReplayStep(Number(action.dataset.actionIndex), true);
   });
-  document.querySelector("#replay-history").innerHTML = hand.actions.length
-    ? hand.actions.map((item, actionIndex) => `<button type="button" class="replay-action upcoming-action" data-action-index="${actionIndex}">
+  document.querySelector("#replay-history").innerHTML = state.replayActions.length
+    ? state.replayActions.map((item, actionIndex) => `<button type="button" class="replay-action upcoming-action" data-action-index="${actionIndex}">
         <span class="action-number">${actionIndex + 1}</span><span class="action-detail"><strong>${escapeHtml(getReplayPlayerLabel(hand, item.player))}</strong><span>${escapeHtml(item.action)}</span></span><span class="action-street">${escapeHtml(item.street)}</span>
       </button>`).join("")
     : `<div class="replay-no-actions">El historial no incluye acciones para reproducir.</div>`;
@@ -1718,6 +1911,14 @@ function handleReplayKeydown(event) {
   if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
   event.preventDefault();
   renderReplayStep(state.selectedActionIndex + (event.key === "ArrowRight" ? 1 : -1), true);
+}
+
+function isAnteAction(action) {
+  return /^posts\b/i.test(action.action) && /\bante\b/i.test(action.action);
+}
+
+function getReplayActions(hand) {
+  return (hand.actions || []).filter(action => !isAnteAction(action));
 }
 
 function getActionContribution(action) {
@@ -1733,7 +1934,7 @@ function getActionPayout(action) {
 function getStreetContributions(actionsThroughStep, street) {
   const contributions = new Map();
   for (const action of actionsThroughStep) {
-    if (action.street !== street) continue;
+    if (action.street !== street || isAnteAction(action)) continue;
     const amount = getActionContribution(action);
     if (amount <= 0) continue;
     const contribution = contributions.get(action.player) || { amount: 0, lastAction: action };
@@ -1834,11 +2035,13 @@ async function playChipSound(action, actionsThroughStep) {
 function renderReplayStep(index, playSound = false) {
   if (!state.selected) return;
   const hand = state.selected;
-  const actions = hand.actions || [];
+  const allActions = hand.actions || [];
+  const actions = state.replayActions;
   state.selectedActionIndex = Math.max(-1, Math.min(index, actions.length - 1));
   const action = actions[state.selectedActionIndex];
+  const sourceActionIndex = action ? allActions.indexOf(action) : -1;
   const street = action?.street || "Preflop";
-  const actionsThroughStep = actions.slice(0, state.selectedActionIndex + 1);
+  const actionsThroughStep = allActions.slice(0, sourceActionIndex + 1);
   if (playSound && action && /^(?:bets|raises)\b/i.test(action.action)) {
     void playChipSound(action, actionsThroughStep);
   }
@@ -1850,7 +2053,7 @@ function renderReplayStep(index, playSound = false) {
     : `<span class="cards-ellipsis">Board no disponible</span>`;
   const pot = state.selectedActionIndex === actions.length - 1 && hand.pot !== null
     ? hand.pot
-    : actions.slice(0, state.selectedActionIndex + 1).reduce((sum, item) => sum + getActionContribution(item), 0);
+    : actionsThroughStep.reduce((sum, item) => sum + getActionContribution(item), 0);
   document.querySelector("#replay-pot").textContent = `POZO ${money(pot, hand.currency)}`;
   document.querySelector("#replay-street").textContent = street;
   document.querySelector("#replay-current").textContent = action
@@ -1862,7 +2065,7 @@ function renderReplayStep(index, playSound = false) {
   document.querySelector("#next-action").disabled = state.selectedActionIndex >= actions.length - 1;
 
   const revealedCards = new Map();
-  actions.slice(0, state.selectedActionIndex + 1).forEach(item => {
+  actionsThroughStep.forEach(item => {
     if (/^shows\b/i.test(item.action)) revealedCards.set(item.player, parseCards(item.action));
   });
   const heroCards = hand.holeCards || [];
@@ -1872,7 +2075,7 @@ function renderReplayStep(index, playSound = false) {
     const angle = (2 * Math.PI * (playerIndex - heroIndex) / Math.max(state.replayPlayers.length, 1)) + Math.PI / 2;
     const x = 50 + 43 * Math.cos(angle);
     const y = 50 + 39 * Math.sin(angle);
-    const lastActionIndex = findLastPlayerAction(actions, player.name, state.selectedActionIndex);
+    const lastActionIndex = findLastPlayerAction(allActions, player.name, sourceActionIndex);
     const lastAction = actions[lastActionIndex];
     const isHero = player.name === hand.hero;
     const positionLabel = getReplayPositionLabel(hand, player);
@@ -1901,7 +2104,7 @@ function renderReplayStep(index, playSound = false) {
     const cards = holeCards.length
       ? holeCards.map(card => cardMarkup(card)).join("")
       : `${cardMarkup("??", "dim")}${cardMarkup("??", "dim")}`;
-    const committed = actions.slice(0, state.selectedActionIndex + 1)
+    const committed = actionsThroughStep
       .filter(item => item.player === player.name)
       .reduce((sum, item) => sum + getActionContribution(item) - getActionPayout(item), 0);
     const remaining = Number.isFinite(player.stack)
@@ -1926,7 +2129,7 @@ function renderReplayStep(index, playSound = false) {
 
 function findLastPlayerAction(actions, player, index) {
   for (let actionIndex = index; actionIndex >= 0; actionIndex--) {
-    if (actions[actionIndex].player === player) return actionIndex;
+    if (actions[actionIndex].player === player && !isAnteAction(actions[actionIndex])) return actionIndex;
   }
   return -1;
 }
@@ -2071,11 +2274,25 @@ function updateActiveNavigation() {
 window.addEventListener("hashchange", updateActiveNavigation);
 updateActiveNavigation();
 elements.handsBody.addEventListener("click", event => {
+  const marker = event.target.closest("[data-hand-marker]");
+  if (marker) {
+    event.stopPropagation();
+    toggleHandMarker(marker.dataset.handKey, marker.dataset.handMarker);
+    return;
+  }
+  const noteButton = event.target.closest("[data-hand-note-key]");
+  if (noteButton) {
+    event.stopPropagation();
+    const hand = state.hands.find(item => item.id === noteButton.dataset.handNoteKey);
+    if (hand) renderHandAnnotationDialog(hand);
+    return;
+  }
   const row = event.target.closest("tr[data-hand-id]");
   const hand = row && state.hands.find(item => item.id === row.dataset.handId);
   if (hand) showHand(hand);
 });
 elements.handsBody.addEventListener("keydown", event => {
+  if (!event.target.matches("tr[data-hand-id]")) return;
   if (event.key === "Enter" || event.key === " ") {
     event.preventDefault();
     const hand = state.hands.find(item => item.id === event.target.dataset.handId);
@@ -2086,6 +2303,21 @@ document.querySelector("#close-dialog").addEventListener("click", () => elements
 elements.dialog.addEventListener("close", () => elements.dialog.removeEventListener("keydown", handleReplayKeydown));
 elements.dialog.addEventListener("click", event => {
   if (event.target === elements.dialog) elements.dialog.close();
+});
+elements.handAnnotationClose.addEventListener("click", () => elements.handAnnotationDialog.close());
+elements.handAnnotationDialog.addEventListener("close", () => {
+  state.selectedAnnotationHand = null;
+});
+elements.handAnnotationDialog.addEventListener("click", event => {
+  if (event.target === elements.handAnnotationDialog) elements.handAnnotationDialog.close();
+});
+elements.handAnnotationForm.addEventListener("submit", event => {
+  event.preventDefault();
+  const hand = state.selectedAnnotationHand;
+  if (!hand) return;
+  const markers = [...elements.handAnnotationForm.querySelectorAll('input[name="hand-marker"]:checked')]
+    .map(input => input.value);
+  void saveHandAnnotation(hand, markers, elements.handAnnotationText.value, true);
 });
 document.querySelector("#close-ai-analysis").addEventListener("click", () => elements.aiDialog.close());
 elements.aiDialog.addEventListener("click", event => {

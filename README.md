@@ -7,7 +7,8 @@ Aplicación web para importar y revisar historiales de cash game de GGPoker. Usa
 - Registro e inicio de sesión con email y contraseña.
 - Grupos con invitación por código: todos sus miembros pueden ver las manos y resultados de los demás.
 - Chat compartido en tiempo real, con mensajes que pueden enlazar directamente a una mano del grupo.
-- Análisis educativo de manos con Gemini, bajo demanda y sin enviar nombres ni guardar las respuestas.
+- Marcadores compartidos por mano (Para estudiar, Mal jugada y Bien jugada) y notas individuales visibles para todo el grupo.
+- Análisis educativo de manos con Gemini, bajo demanda y sin enviar nombres ni guardar las respuestas; incluye la mejor combinación hecha por Hero en cada calle.
 - Perfiles privados del grupo con nick de GGPoker, avatar y estadísticas de juego.
 - VPIP/PFR por acciones preflop de Hero, BB/100 (ciegas grandes netas por 100 manos) y posiciones con mayor/menor profit en las manos atribuidas a cada usuario; una mano compartida puede contar para varios perfiles sin repetirse en el grupo.
 - Filtro de dashboard por perfil o vista agregada del grupo.
@@ -62,6 +63,8 @@ Si el proyecto de Supabase ya estaba creado antes de agregar el chat, ejecuta [`
 Ejecuta [`supabase/profile-migration.sql`](./supabase/profile-migration.sql) desde **SQL Editor** para agregar los nicks de GGPoker y configurar el almacenamiento privado de avatares. Los perfiles y sus fotos solo son visibles para miembros del mismo grupo.
 
 Para que una misma mano pueda atribuirse a más de un miembro sin duplicarse en la lista compartida, ejecuta [`supabase/hand-ownership-migration.sql`](./supabase/hand-ownership-migration.sql) una vez desde **SQL Editor** antes de desplegar esta versión. La migración conserva las atribuciones existentes y prepara la limpieza individual. VPIP/PFR usan las acciones preflop de Hero; profit y posición se calculan con las manos atribuidas a cada cuenta. El nick de GGPoker del perfil es opcional e informativo. Los avatares aceptan JPG, PNG o WebP de hasta 2 MB.
+
+Para agregar marcadores y notas compartidas a un proyecto existente, ejecuta [`supabase/hand-annotations-migration.sql`](./supabase/hand-annotations-migration.sql) desde **SQL Editor** antes de desplegar el frontend actualizado. Cada miembro puede editar sus propias anotaciones; todo el grupo puede leerlas.
 
 ### Habilitar análisis con Gemini
 
