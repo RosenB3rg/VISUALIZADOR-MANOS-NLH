@@ -4,6 +4,9 @@ import { createClient } from "@supabase/supabase-js";
 
 const LEGACY_STORAGE_KEY = "river-nlh-hands-v1";
 const THEME_STORAGE_KEY = "river-nlh-theme-v1";
+const PROFILE_AVATAR_BUCKET = "river-avatars";
+const MAX_AVATAR_SIZE = 2 * 1024 * 1024;
+const AVATAR_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const SUITS = { s: "♠", h: "♥", d: "♦", c: "♣" };
 const PREFLOP_RANKS = ["A", "K", "Q", "J", "T", "9", "8", "7", "6", "5", "4", "3", "2"];
 const PREFLOP_RANGES = {
@@ -26,6 +29,13 @@ const state = {
   user: null,
   group: null,
   profiles: [],
+  chatMessages: [],
+  chatHandKey: "",
+  chatError: "",
+  chatSending: false,
+  selectedProfileId: null,
+  profileEditing: false,
+  profileSaving: false,
   handsChannel: null,
   authSubscription: null,
   authMode: "signin",
@@ -53,6 +63,15 @@ const elements = {
   groupSignout: document.querySelector("#group-signout"),
   appShell: document.querySelector("#app-shell"),
   groupLabel: document.querySelector("#group-label"),
+  chatMessages: document.querySelector("#chat-messages"),
+  chatForm: document.querySelector("#chat-form"),
+  chatHand: document.querySelector("#chat-hand"),
+  chatInput: document.querySelector("#chat-input"),
+  chatSend: document.querySelector("#chat-send"),
+  profilesGrid: document.querySelector("#profiles-grid"),
+  profileDialog: document.querySelector("#profile-dialog"),
+  profileDialogContent: document.querySelector("#profile-dialog-content"),
+  profileDialogClose: document.querySelector("#close-profile-dialog"),
   invite: document.querySelector("#invite-button"),
   profileFilter: document.querySelector("#profile-filter"),
   themeToggle: document.querySelector("#theme-toggle"),
@@ -129,6 +148,21 @@ async function fetchGroupHands() {
   }));
 }
 
+async function fetchGroupMessages() {
+  const { data, error } = await state.supabase
+    .from("chat_messages")
+    .select("id, user_id, body, hand_key, created_at")
+    .eq("group_id", state.group.id)
+    .order("created_at", { ascending: false })
+    .limit(100);
+  if (error) throw error;
+  state.chatMessages = data.reverse().map(message => ({
+    ...message,
+    ownerName: profileName(message.user_id)
+  }));
+  state.chatError = "";
+}
+
 async function fetchGroupProfiles() {
   const { data: members, error: membersError } = await state.supabase
     .from("group_members")
@@ -137,20 +171,35 @@ async function fetchGroupProfiles() {
   if (membersError) throw membersError;
   const { data: profiles, error: profilesError } = await state.supabase
     .from("profiles")
-    .select("id, display_name")
+    .select("id, display_name, poker_name, avatar_path")
     .in("id", members.map(member => member.user_id));
   if (profilesError) throw profilesError;
-  const selectedProfile = elements.profileFilter.value;
-  state.profiles = profiles;
-  elements.profileFilter.innerHTML = `<option value="all">Todos los perfiles</option>${profiles
-    .map(profile => `<option value="${escapeHtml(profile.id)}">${escapeHtml(profile.display_name)}</option>`)
-    .join("")}`;
-  if (profiles.some(profile => profile.id === selectedProfile)) elements.profileFilter.value = selectedProfile;
+  let avatarErrors = 0;
+  const profilesWithAvatars = await Promise.all(profiles.map(async profile => {
+    if (!profile.avatar_path) return { ...profile, avatarUrl: null };
+    const { data: avatar, error: avatarError } = await state.supabase.storage
+      .from(PROFILE_AVATAR_BUCKET)
+      .createSignedUrl(profile.avatar_path, 3600);
+    if (avatarError) {
+      avatarErrors++;
+      console.error(`No se pudo cargar el avatar del perfil ${profile.id}.`, avatarError);
+      return { ...profile, avatarUrl: null };
+    }
+    return { ...profile, avatarUrl: avatar.signedUrl };
+  }));
+  if (avatarErrors) showToast("No se pudieron cargar algunas fotos de perfil.");
+  state.profiles = profilesWithAvatars;
 }
 
 async function refreshGroupData() {
   await fetchGroupProfiles();
   await fetchGroupHands();
+  try {
+    await fetchGroupMessages();
+  } catch (error) {
+    console.error("No se pudieron actualizar los mensajes del grupo.", error);
+    state.chatError = "No se pudo actualizar el chat. Verificá la conexión e intentá recargar.";
+  }
   render();
 }
 
@@ -180,6 +229,32 @@ function subscribeToGroup() {
         showToast("No se pudieron actualizar los perfiles compartidos.");
       });
     })
+    .on("postgres_changes", {
+      event: "INSERT",
+      schema: "public",
+      table: "chat_messages",
+      filter: `group_id=eq.${state.group.id}`
+    }, () => {
+      fetchGroupMessages().then(renderChat).catch(error => {
+        console.error("No se pudieron actualizar los mensajes del grupo.", error);
+        state.chatError = "No se pudo actualizar el chat. Verificá la conexión e intentá recargar.";
+        renderChat();
+      });
+    })
+    .on("postgres_changes", {
+      event: "UPDATE",
+      schema: "public",
+      table: "profiles"
+    }, () => {
+      fetchGroupProfiles().then(() => {
+        render();
+        const selectedProfile = state.profiles.find(profile => profile.id === state.selectedProfileId);
+        if (selectedProfile && elements.profileDialog.open && !state.profileEditing) renderProfileDialog(selectedProfile);
+      }).catch(error => {
+        console.error("No se pudieron actualizar los perfiles del grupo.", error);
+        showToast("No se pudieron actualizar los perfiles compartidos.");
+      });
+    })
     .subscribe(status => {
       if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
         console.error(`La sincronización en vivo falló: ${status}.`);
@@ -204,6 +279,8 @@ async function initializeWorkspace(session) {
       state.group = null;
       state.profiles = [];
       state.hands = [];
+      state.chatMessages = [];
+      state.chatError = "";
       setMessage(elements.groupMessage, "");
       return;
     }
@@ -218,6 +295,13 @@ async function initializeWorkspace(session) {
 
     await fetchGroupProfiles();
     await fetchGroupHands();
+    try {
+      await fetchGroupMessages();
+    } catch (error) {
+      console.error("No se pudo cargar el chat del grupo.", error);
+      state.chatMessages = [];
+      state.chatError = "El chat no está disponible. Verificá que se haya aplicado la migración de chat en Supabase.";
+    }
     elements.groupLabel.textContent = group.name;
     elements.accountAvatar.textContent = (profileName(state.user.id)[0] || "R").toUpperCase();
     elements.migrate.hidden = state.localHands.length === 0;
@@ -226,6 +310,7 @@ async function initializeWorkspace(session) {
     setMessage(elements.groupMessage, "");
     showAccountScreen("app");
     render();
+    renderChat(true);
   } catch (error) {
     console.error("No se pudo cargar el grupo compartido.", error);
     setMessage(elements.groupMessage, error.message || "No se pudo cargar el grupo.", true);
@@ -265,6 +350,9 @@ async function initializeApp() {
       state.group = null;
       state.profiles = [];
       state.hands = [];
+      state.chatMessages = [];
+      state.chatHandKey = "";
+      state.chatError = "";
       showAccountScreen("auth");
       return;
     }
@@ -716,6 +804,7 @@ function getVisibleHands(profileHands = getProfileHands()) {
 }
 
 function render() {
+  renderProfiles();
   const profileHands = getPeriodHands(getProfileHands());
   const validProfits = profileHands.map(hand => hand.profit).filter(Number.isFinite);
   const total = validProfits.reduce((sum, value) => sum + value, 0);
@@ -759,6 +848,282 @@ function render() {
     </tr>`;
   }).join("");
   elements.clear.hidden = !state.hands.some(hand => hand.ownerId === state.user.id);
+  renderChat();
+}
+
+function renderChat(scrollToBottom = false) {
+  const messagesElement = elements.chatMessages;
+  const wasNearBottom = messagesElement.scrollHeight - messagesElement.clientHeight - messagesElement.scrollTop < 80;
+  if (state.chatError) {
+    messagesElement.innerHTML = `<p class="chat-status">${escapeHtml(state.chatError)}</p>`;
+  } else if (!state.chatMessages.length) {
+    messagesElement.innerHTML = `<p class="chat-status">Todavía no hay mensajes. ¡Arranquen la conversación!</p>`;
+  } else {
+    messagesElement.innerHTML = state.chatMessages.map(message => {
+      const linkedHand = message.hand_key && state.hands.find(hand => hand.id === message.hand_key);
+      const handReference = message.hand_key
+        ? linkedHand
+          ? `<button class="chat-hand-link" type="button" data-chat-hand-id="${escapeHtml(message.hand_key)}">♠ Mano #${escapeHtml(message.hand_key.slice(0, 14))} · ${escapeHtml(linkedHand.table || "Abrir revisión")}</button>`
+          : `<span class="chat-hand-missing">Mano #${escapeHtml(message.hand_key.slice(0, 14))} ya no está disponible</span>`
+        : "";
+      const timestamp = new Intl.DateTimeFormat("es-AR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })
+        .format(new Date(message.created_at));
+      return `<article class="chat-message${message.user_id === state.user?.id ? " own-message" : ""}">
+        <div class="chat-message-meta"><strong>${escapeHtml(profileName(message.user_id))}</strong><time datetime="${escapeHtml(message.created_at)}">${escapeHtml(timestamp)}</time></div>
+        ${message.body ? `<p class="chat-message-body">${escapeHtml(message.body)}</p>` : ""}
+        ${handReference}
+      </article>`;
+    }).join("");
+  }
+
+  const selectedHand = state.hands.find(hand => hand.id === state.chatHandKey);
+  if (state.chatHandKey && !selectedHand) state.chatHandKey = "";
+  elements.chatHand.innerHTML = `<option value="">Sin mano vinculada</option>${[...state.hands]
+    .sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0))
+    .map(hand => `<option value="${escapeHtml(hand.id)}">#${escapeHtml(hand.id.slice(0, 14))} · ${escapeHtml(hand.table || "Mesa")}</option>`)
+    .join("")}`;
+  elements.chatHand.value = state.chatHandKey;
+  elements.chatInput.disabled = Boolean(state.chatError);
+  elements.chatHand.disabled = Boolean(state.chatError);
+  elements.chatSend.disabled = Boolean(state.chatError) || state.chatSending;
+  if (scrollToBottom || wasNearBottom) messagesElement.scrollTop = messagesElement.scrollHeight;
+}
+
+function normalizePlayerName(name) {
+  return String(name || "").trim().toLowerCase();
+}
+
+function getPlayerPosition(hand, playerName) {
+  const players = [...(hand.players || [])].sort((a, b) => a.seat - b.seat);
+  const buttonIndex = players.findIndex(player => /button/i.test(player.position || ""));
+  const playerIndex = players.findIndex(player => normalizePlayerName(player.name) === playerName);
+  const positionsByPlayerCount = {
+    2: ["BTN", "BB"],
+    3: ["BTN", "SB", "BB"],
+    4: ["BTN", "SB", "BB", "UTG"],
+    5: ["BTN", "SB", "BB", "UTG", "CO"],
+    6: ["BTN", "SB", "BB", "UTG", "HJ", "CO"]
+  };
+  const positionOrder = positionsByPlayerCount[players.length];
+  if (buttonIndex < 0 || playerIndex < 0 || !positionOrder) return null;
+  return positionOrder[(playerIndex - buttonIndex + players.length) % players.length];
+}
+
+function calculateProfileStats(profile) {
+  const playerName = normalizePlayerName(profile.poker_name);
+  const stats = {
+    handsPlayed: 0,
+    vpipHands: 0,
+    pfrHands: 0,
+    heroHands: 0,
+    netProfit: 0,
+    currency: "$",
+    positionProfits: {}
+  };
+  if (!playerName) return stats;
+
+  for (const hand of state.hands) {
+    const preflopActions = (hand.actions || []).filter(action =>
+      action.street === "Preflop" && normalizePlayerName(action.player) === playerName
+    );
+    if (!preflopActions.length) continue;
+
+    stats.handsPlayed++;
+    if (preflopActions.some(action => /^(?:calls|bets|raises|is\s+all[\s-]in)\b/i.test(action.action))) {
+      stats.vpipHands++;
+    }
+    if (preflopActions.some(action => /^raises\b/i.test(action.action))) stats.pfrHands++;
+
+    if (normalizePlayerName(hand.hero) !== playerName || !Number.isFinite(hand.profit)) continue;
+    stats.heroHands++;
+    stats.netProfit += hand.profit;
+    stats.currency = hand.currency || stats.currency;
+    const position = getPlayerPosition(hand, playerName);
+    if (!position) continue;
+    if (!stats.positionProfits[position]) stats.positionProfits[position] = { profit: 0, hands: 0 };
+    stats.positionProfits[position].profit += hand.profit;
+    stats.positionProfits[position].hands++;
+  }
+  return stats;
+}
+
+function getBestPosition(stats) {
+  return Object.entries(stats.positionProfits)
+    .sort((left, right) => right[1].profit - left[1].profit)[0] || null;
+}
+
+function profileAvatarContent(profile, imageClass) {
+  if (profile?.avatarUrl) {
+    return `<img class="${imageClass}" src="${escapeHtml(profile.avatarUrl)}" alt="">`;
+  }
+  return escapeHtml((profile?.display_name || "?").trim().charAt(0).toUpperCase() || "?");
+}
+
+function profileMetric(label, value, detail = "") {
+  return `<div class="profile-metric"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong>${detail ? `<small>${escapeHtml(detail)}</small>` : ""}</div>`;
+}
+
+function renderProfiles() {
+  const selectedProfile = elements.profileFilter.value;
+  elements.profileFilter.innerHTML = `<option value="all">Todos los perfiles</option>${state.profiles
+    .map(profile => `<option value="${escapeHtml(profile.id)}">${escapeHtml(profile.display_name)}</option>`)
+    .join("")}`;
+  elements.profileFilter.value = state.profiles.some(profile => profile.id === selectedProfile) ? selectedProfile : "all";
+  const ownProfile = state.profiles.find(profile => profile.id === state.user?.id);
+  if (ownProfile) elements.accountAvatar.innerHTML = profileAvatarContent(ownProfile, "avatar-image");
+  elements.profilesGrid.innerHTML = state.profiles.length
+    ? state.profiles.map(profile => {
+      const stats = calculateProfileStats(profile);
+      const bestPosition = getBestPosition(stats);
+      const handsLabel = stats.handsPlayed.toLocaleString("es-AR");
+      const vpip = stats.handsPlayed ? `${Math.round(stats.vpipHands / stats.handsPlayed * 100)}%` : "—";
+      const pfr = stats.handsPlayed ? `${Math.round(stats.pfrHands / stats.handsPlayed * 100)}%` : "—";
+      return `<button class="profile-card" type="button" role="listitem" data-profile-id="${escapeHtml(profile.id)}" aria-label="Ver perfil de ${escapeHtml(profile.display_name)}">
+        <span class="profile-card-avatar">${profileAvatarContent(profile, "profile-card-image")}</span>
+        <span class="profile-card-name">${escapeHtml(profile.display_name)}</span>
+        <span class="profile-card-nick">${profile.poker_name ? `@${escapeHtml(profile.poker_name)}` : "Nick sin configurar"}</span>
+        <span class="profile-card-stats">${handsLabel} manos · VPIP ${vpip} · PFR ${pfr}</span>
+        <span class="profile-card-position">${bestPosition ? `Mejor posición: ${bestPosition[0]} · ${money(bestPosition[1].profit, stats.currency)}` : "Posición: sin datos suficientes"}</span>
+      </button>`;
+    }).join("")
+    : `<p class="profiles-empty">Todavía no hay perfiles para mostrar.</p>`;
+}
+
+function renderProfileDialog(profile) {
+  if (!profile) return;
+  state.selectedProfileId = profile.id;
+  const stats = calculateProfileStats(profile);
+  const bestPosition = getBestPosition(stats);
+  const isOwnProfile = profile.id === state.user?.id;
+  const heading = `<div class="profile-identity">
+    <span class="profile-dialog-avatar">${profileAvatarContent(profile, "profile-dialog-image")}</span>
+    <div><h2 class="dialog-title" id="profile-dialog-title">${escapeHtml(profile.display_name)}</h2>
+      <p class="profile-poker-name">${profile.poker_name ? `GGPoker · @${escapeHtml(profile.poker_name)}` : "Nick de GGPoker sin configurar"}</p></div>
+  </div>`;
+  const metricCards = `<div class="profile-metrics">
+    ${profileMetric("Manos analizadas", stats.handsPlayed.toLocaleString("es-AR"))}
+    ${profileMetric("VPIP", stats.handsPlayed ? `${Math.round(stats.vpipHands / stats.handsPlayed * 100)}%` : "—", `${stats.vpipHands} manos voluntarias`)}
+    ${profileMetric("PFR", stats.handsPlayed ? `${Math.round(stats.pfrHands / stats.handsPlayed * 100)}%` : "—", `${stats.pfrHands} manos con subida preflop`)}
+    ${profileMetric("Profit como Hero", money(stats.netProfit, stats.currency), `${stats.heroHands} manos propias`)}
+    ${profileMetric("Mejor posición", bestPosition ? `${bestPosition[0]} · ${money(bestPosition[1].profit, stats.currency)}` : "—", bestPosition ? `${bestPosition[1].hands} manos como Hero` : "Sin datos posicionales")}
+  </div>`;
+
+  if (isOwnProfile && state.profileEditing) {
+    elements.profileDialogContent.innerHTML = `${heading}
+      <form class="profile-edit-form" id="profile-edit-form">
+        <label class="account-field"><span>Nombre visible</span><input name="display_name" maxlength="40" required value="${escapeHtml(profile.display_name)}"></label>
+        <label class="account-field"><span>Nick de GGPoker</span><input name="poker_name" maxlength="64" value="${escapeHtml(profile.poker_name || "")}" placeholder="Exactamente como aparece en el historial"></label>
+        <label class="account-field"><span>Foto de perfil</span><input name="avatar" type="file" accept="image/jpeg,image/png,image/webp"><small id="profile-avatar-file-name">JPG, PNG o WebP · máximo 2 MB</small></label>
+        ${profile.avatar_path ? `<label class="profile-remove-avatar"><input name="remove_avatar" type="checkbox"> Quitar la foto actual</label>` : ""}
+        <div class="profile-form-actions"><button class="button button-primary" type="submit"${state.profileSaving ? " disabled" : ""}>${state.profileSaving ? "Guardando…" : "Guardar perfil"}</button><button class="button button-secondary" type="button" data-profile-action="cancel">Cancelar</button></div>
+      </form>`;
+    return;
+  }
+
+  elements.profileDialogContent.innerHTML = `${heading}${metricCards}
+    ${profile.poker_name ? `<p class="profile-stats-note">VPIP y PFR se calculan sobre manos importadas donde este nick tomó una acción preflop. Profit y posición usan manos donde el nick figura como Hero.</p>` : `<p class="profile-stats-note">Configurá tu nick de GGPoker para empezar a calcular estadísticas de juego.</p>`}
+    ${isOwnProfile ? `<button class="button button-primary profile-edit-button" type="button" data-profile-action="edit">Editar mi perfil</button>` : ""}`;
+}
+
+function openProfile(profileId) {
+  const profile = state.profiles.find(item => item.id === profileId);
+  if (!profile) {
+    showToast("No se encontró ese perfil dentro del grupo.");
+    return;
+  }
+  state.profileEditing = false;
+  renderProfileDialog(profile);
+  elements.profileDialog.showModal();
+}
+
+async function saveProfile(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const ownProfile = state.profiles.find(profile => profile.id === state.user.id);
+  if (!ownProfile) {
+    showToast("No se encontró tu perfil para guardar los cambios.");
+    return;
+  }
+  const avatarFile = form.elements.avatar.files[0] || null;
+  if (avatarFile && !AVATAR_MIME_TYPES.includes(avatarFile.type)) {
+    showToast("La foto debe ser JPG, PNG o WebP.");
+    return;
+  }
+  if (avatarFile && avatarFile.size > MAX_AVATAR_SIZE) {
+    showToast("La foto no puede superar los 2 MB.");
+    return;
+  }
+
+  state.profileSaving = true;
+  renderProfileDialog(ownProfile);
+  let uploadedPath = null;
+  let profileSaved = false;
+  let avatarLoadFailed = false;
+  let avatarCleanupFailed = false;
+  try {
+    const removeAvatar = !avatarFile && Boolean(form.elements.remove_avatar?.checked);
+    let avatarPath = removeAvatar ? null : ownProfile.avatar_path;
+    if (avatarFile) {
+      const extension = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" }[avatarFile.type];
+      uploadedPath = `${state.user.id}/${crypto.randomUUID()}.${extension}`;
+      const { error: uploadError } = await state.supabase.storage
+        .from(PROFILE_AVATAR_BUCKET)
+        .upload(uploadedPath, avatarFile, { contentType: avatarFile.type, upsert: false });
+      if (uploadError) throw uploadError;
+      avatarPath = uploadedPath;
+    }
+
+    const displayName = form.elements.display_name.value.trim();
+    const pokerName = form.elements.poker_name.value.trim() || null;
+    const { data: updatedProfile, error: updateError } = await state.supabase
+      .from("profiles")
+      .update({ display_name: displayName, poker_name: pokerName, avatar_path: avatarPath })
+      .eq("id", state.user.id)
+      .select("id, display_name, poker_name, avatar_path")
+      .single();
+    if (updateError) throw updateError;
+    profileSaved = true;
+    state.profiles = state.profiles.map(profile => profile.id === state.user.id
+      ? { ...profile, ...updatedProfile, avatarUrl: null }
+      : profile);
+
+    if (avatarPath) {
+      const { data: avatar, error: avatarError } = await state.supabase.storage
+        .from(PROFILE_AVATAR_BUCKET)
+        .createSignedUrl(avatarPath, 3600);
+      if (avatarError) {
+        avatarLoadFailed = true;
+        console.error("El perfil se guardó, pero no se pudo mostrar la foto.", avatarError);
+        showToast("Perfil guardado, pero no se pudo cargar la foto.");
+      } else {
+        state.profiles = state.profiles.map(profile => profile.id === state.user.id ? { ...profile, avatarUrl: avatar.signedUrl } : profile);
+      }
+    }
+
+    if (ownProfile.avatar_path && ownProfile.avatar_path !== avatarPath) {
+      const { error: removeError } = await state.supabase.storage.from(PROFILE_AVATAR_BUCKET).remove([ownProfile.avatar_path]);
+      if (removeError) {
+        avatarCleanupFailed = true;
+        console.error("No se pudo borrar el avatar anterior.", removeError);
+      }
+    }
+    state.profileEditing = false;
+    render();
+    renderProfileDialog(state.profiles.find(profile => profile.id === state.user.id));
+    if (avatarLoadFailed && avatarCleanupFailed) showToast("Perfil guardado; no se pudo cargar la nueva foto ni borrar la anterior.");
+    else if (avatarLoadFailed) showToast("Perfil guardado, pero no se pudo cargar la foto.");
+    else if (avatarCleanupFailed) showToast("Perfil guardado; no se pudo borrar la foto anterior.");
+    else showToast("Perfil actualizado.");
+  } catch (error) {
+    console.error("No se pudo guardar el perfil.", error);
+    if (uploadedPath && !profileSaved) {
+      const { error: cleanupError } = await state.supabase.storage.from(PROFILE_AVATAR_BUCKET).remove([uploadedPath]);
+      if (cleanupError) console.error("No se pudo limpiar el avatar que no quedó asociado al perfil.", cleanupError);
+    }
+    showToast(error.message || "No se pudo guardar el perfil.");
+  } finally {
+    state.profileSaving = false;
+  }
 }
 
 function expandPreflopRange(range) {
@@ -882,7 +1247,10 @@ function showHand(hand) {
   elements.dialogContent.innerHTML = `
     <div class="replay-heading">
       <div><h2 class="dialog-title">Mano #${escapeHtml(hand.id)}</h2><div class="dialog-meta">${escapeHtml(hand.table)} · ${escapeHtml(hand.stakes)} · ${escapeHtml(formatDate(hand.date))}</div></div>
-      <div class="replay-result"><span>Resultado neto${hand.hero ? ` · ${escapeHtml(hand.hero)}` : ""}</span><strong class="profit ${hand.profit > 0 ? "positive" : hand.profit < 0 ? "negative" : "neutral"}">${money(hand.profit, hand.currency)}</strong></div>
+      <div class="replay-heading-actions">
+        <div class="replay-result"><span>Resultado neto${hand.hero ? ` · ${escapeHtml(hand.hero)}` : ""}</span><strong class="profit ${hand.profit > 0 ? "positive" : hand.profit < 0 ? "negative" : "neutral"}">${money(hand.profit, hand.currency)}</strong></div>
+        <button class="button button-secondary share-hand-button" id="share-hand-button" type="button">Compartir en chat</button>
+      </div>
     </div>
     <div class="replay-layout">
       <section class="replay-stage" aria-label="Mesa de poker">
@@ -898,6 +1266,14 @@ function showHand(hand) {
         <div class="replay-history" id="replay-history"></div>
       </aside>
     </div>`;
+  document.querySelector("#share-hand-button").addEventListener("click", () => {
+    state.chatHandKey = hand.id;
+    renderChat();
+    elements.dialog.close();
+    if (window.location.hash !== "#chat") window.location.hash = "#chat";
+    document.querySelector("#chat").scrollIntoView({ behavior: "smooth" });
+    elements.chatInput.focus({ preventScroll: true });
+  });
   document.querySelector("#previous-action").addEventListener("click", () => renderReplayStep(state.selectedActionIndex - 1, true));
   document.querySelector("#next-action").addEventListener("click", () => renderReplayStep(state.selectedActionIndex + 1, true));
   document.querySelector("#toggle-replay-sound").addEventListener("click", event => {
@@ -1141,6 +1517,88 @@ function showToast(message) {
 }
 
 elements.file.addEventListener("change", event => importFiles([...event.target.files]));
+elements.accountAvatar.addEventListener("click", () => openProfile(state.user?.id));
+elements.profilesGrid.addEventListener("click", event => {
+  const profileCard = event.target.closest("[data-profile-id]");
+  if (profileCard) openProfile(profileCard.dataset.profileId);
+});
+elements.profileDialogClose.addEventListener("click", () => elements.profileDialog.close());
+elements.profileDialog.addEventListener("click", event => {
+  if (event.target === elements.profileDialog) elements.profileDialog.close();
+});
+elements.profileDialog.addEventListener("close", () => {
+  state.profileEditing = false;
+});
+elements.profileDialogContent.addEventListener("click", event => {
+  const action = event.target.closest("[data-profile-action]")?.dataset.profileAction;
+  if (!action) return;
+  if (action === "edit") {
+    state.profileEditing = true;
+  } else if (action === "cancel") {
+    state.profileEditing = false;
+  }
+  const profile = state.profiles.find(item => item.id === state.selectedProfileId);
+  if (profile) renderProfileDialog(profile);
+});
+elements.profileDialogContent.addEventListener("change", event => {
+  if (event.target.name !== "avatar") return;
+  const fileLabel = elements.profileDialogContent.querySelector("#profile-avatar-file-name");
+  if (fileLabel && event.target.files[0]) fileLabel.textContent = event.target.files[0].name;
+});
+elements.profileDialogContent.addEventListener("submit", event => {
+  if (event.target.id === "profile-edit-form") void saveProfile(event);
+});
+elements.chatHand.addEventListener("change", () => {
+  state.chatHandKey = elements.chatHand.value;
+});
+elements.chatForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const body = elements.chatInput.value.trim();
+  const handKey = state.chatHandKey || null;
+  if (!body && !handKey) {
+    showToast("Escribí un mensaje o vinculá una mano.");
+    return;
+  }
+  if (!state.group || !state.user) {
+    showToast("Iniciá sesión en un grupo para enviar mensajes.");
+    return;
+  }
+
+  state.chatSending = true;
+  renderChat();
+  let inserted = false;
+  try {
+    const { error } = await state.supabase.from("chat_messages").insert({
+      group_id: state.group.id,
+      user_id: state.user.id,
+      body,
+      hand_key: handKey
+    });
+    if (error) throw error;
+    inserted = true;
+    elements.chatInput.value = "";
+    state.chatHandKey = "";
+    try {
+      await fetchGroupMessages();
+    } catch (error) {
+      console.error("El mensaje se envió, pero no se pudo actualizar el chat.", error);
+      state.chatError = "El mensaje se envió, pero no se pudo actualizar el chat. Recargá para verlo.";
+    }
+  } catch (error) {
+    console.error("No se pudo enviar el mensaje del chat.", error);
+    showToast(error.message || "No se pudo enviar el mensaje.");
+  } finally {
+    state.chatSending = false;
+    renderChat(inserted);
+  }
+});
+elements.chatMessages.addEventListener("click", event => {
+  const button = event.target.closest("[data-chat-hand-id]");
+  if (!button) return;
+  const hand = state.hands.find(item => item.id === button.dataset.chatHandId);
+  if (hand) showHand(hand);
+  else showToast("Esa mano ya no está disponible en el grupo.");
+});
 elements.search.addEventListener("input", render);
 elements.sort.addEventListener("change", render);
 elements.periodFilter.addEventListener("change", () => {

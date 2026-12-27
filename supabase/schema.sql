@@ -1,6 +1,8 @@
 create table public.profiles (
   id uuid primary key references auth.users (id) on delete cascade,
   display_name text not null check (length(trim(display_name)) > 0),
+  poker_name text check (poker_name is null or length(trim(poker_name)) between 1 and 64),
+  avatar_path text,
   created_at timestamptz not null default now()
 );
 
@@ -29,8 +31,19 @@ create table public.hands (
   unique (group_id, hand_key)
 );
 
+create table public.chat_messages (
+  id uuid primary key default gen_random_uuid(),
+  group_id uuid not null references public.groups (id) on delete cascade,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  body text not null default '' check (length(body) <= 2000),
+  hand_key text,
+  created_at timestamptz not null default now(),
+  check (length(trim(body)) > 0 or hand_key is not null)
+);
+
 create index hands_group_created_idx on public.hands (group_id, created_at desc);
 create index hands_group_owner_idx on public.hands (group_id, owner_id);
+create index chat_messages_group_created_idx on public.chat_messages (group_id, created_at);
 
 do $$
 begin
@@ -46,6 +59,12 @@ begin
       where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'group_members'
     ) then
       execute 'alter publication supabase_realtime add table public.group_members';
+    end if;
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'chat_messages'
+    ) then
+      execute 'alter publication supabase_realtime add table public.chat_messages';
     end if;
   end if;
 end;
@@ -170,6 +189,7 @@ alter table public.profiles enable row level security;
 alter table public.groups enable row level security;
 alter table public.group_members enable row level security;
 alter table public.hands enable row level security;
+alter table public.chat_messages enable row level security;
 
 create policy "Users can read profiles in their groups"
 on public.profiles for select to authenticated
@@ -200,9 +220,29 @@ create policy "Owners can delete their own hands"
 on public.hands for delete to authenticated
 using (owner_id = auth.uid() and public.is_group_member(group_id));
 
+create policy "Members can read group chat messages"
+on public.chat_messages for select to authenticated
+using (public.is_group_member(group_id));
+
+create policy "Members can send group chat messages"
+on public.chat_messages for insert to authenticated
+with check (
+  user_id = auth.uid()
+  and public.is_group_member(group_id)
+  and (
+    hand_key is null
+    or exists (
+      select 1 from public.hands
+      where hands.group_id = chat_messages.group_id
+        and hands.hand_key = chat_messages.hand_key
+    )
+  )
+);
+
 grant select, update on public.profiles to authenticated;
 grant select on public.groups, public.group_members to authenticated;
 grant select, insert, delete on public.hands to authenticated;
+grant select, insert on public.chat_messages to authenticated;
 revoke all on function public.is_group_member(uuid) from public;
 revoke all on function public.shares_group_with(uuid) from public;
 revoke all on function public.create_group(text) from public;
@@ -211,3 +251,45 @@ grant execute on function public.is_group_member(uuid) to authenticated;
 grant execute on function public.shares_group_with(uuid) to authenticated;
 grant execute on function public.create_group(text) to authenticated;
 grant execute on function public.join_group(text) to authenticated;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('river-avatars', 'river-avatars', false, 2097152, array['image/jpeg', 'image/png', 'image/webp'])
+on conflict (id) do update
+set public = excluded.public,
+    file_size_limit = excluded.file_size_limit,
+    allowed_mime_types = excluded.allowed_mime_types;
+
+create policy "Group members can view profile avatars"
+on storage.objects for select to authenticated
+using (
+  bucket_id = 'river-avatars'
+  and (
+    (storage.foldername(name))[1] = auth.uid()::text
+    or public.shares_group_with(((storage.foldername(name))[1])::uuid)
+  )
+);
+
+create policy "Users can upload their own profile avatars"
+on storage.objects for insert to authenticated
+with check (
+  bucket_id = 'river-avatars'
+  and (storage.foldername(name))[1] = auth.uid()::text
+);
+
+create policy "Users can update their own profile avatars"
+on storage.objects for update to authenticated
+using (
+  bucket_id = 'river-avatars'
+  and (storage.foldername(name))[1] = auth.uid()::text
+)
+with check (
+  bucket_id = 'river-avatars'
+  and (storage.foldername(name))[1] = auth.uid()::text
+);
+
+create policy "Users can delete their own profile avatars"
+on storage.objects for delete to authenticated
+using (
+  bucket_id = 'river-avatars'
+  and (storage.foldername(name))[1] = auth.uid()::text
+);

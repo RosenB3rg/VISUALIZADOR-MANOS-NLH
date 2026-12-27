@@ -56,6 +56,8 @@
       <nav aria-label="Navegación principal">
         <a class="nav-link active" href="#sessions"><span class="nav-icon">▦</span>Sesiones</a>
         <a class="nav-link" href="#hands"><span class="nav-icon">♠</span>Manos</a>
+        <a class="nav-link" href="#chat"><span class="nav-icon">☷</span>Chat</a>
+        <a class="nav-link" href="#profiles"><span class="nav-icon">♙</span>Jugadores</a>
         <a class="nav-link" href="#preflop"><span class="nav-icon">▤</span>Preflop</a>
       </nav>
       <div class="sidebar-bottom">
@@ -70,9 +72,11 @@
         <div class="topbar-right">
           <span class="privacy-label"><span class="lock-icon">▣</span><span id="group-label">Grupo compartido</span></span>
           <button class="text-button invite-button" id="invite-button" type="button" aria-label="Copiar código de invitación" title="Copiar código de invitación">Copiar código</button>
+          <a class="chat-shortcut" href="#chat" aria-label="Ir al chat del grupo">Chat</a>
+          <a class="profiles-shortcut" href="#profiles" aria-label="Ver perfiles del grupo">Jugadores</a>
           <label class="select-wrap profile-select"><span class="sr-only">Ver perfil</span><select id="profile-filter" aria-label="Ver perfil"><option value="all">Todos los perfiles</option></select></label>
           <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Activar modo oscuro" aria-pressed="false" title="Activar modo oscuro"><span id="theme-icon" aria-hidden="true">☾</span></button>
-          <span class="avatar" id="account-avatar">R</span><button class="account-button" id="signout-button" type="button">Salir</button>
+          <button class="avatar" id="account-avatar" type="button" aria-label="Abrir mi perfil">R</button><button class="account-button" id="signout-button" type="button">Salir</button>
         </div>
       </header>
 
@@ -140,6 +144,29 @@
         </div>
         <footer class="table-footer"><span id="showing-count">Mostrando 0 manos</span><button class="text-button" id="clear-button" type="button" hidden>Eliminar mis manos</button></footer>
       </section>
+      <section class="chat-section" id="chat">
+        <div class="section-heading">
+          <div><h2>Chat del grupo</h2><span class="hand-count">Conversen y compartan manos</span></div>
+        </div>
+        <div class="chat-panel">
+          <div class="chat-messages" id="chat-messages" role="log" aria-live="polite" aria-label="Mensajes del grupo"></div>
+          <form class="chat-composer" id="chat-form">
+            <label class="sr-only" for="chat-hand">Vincular una mano</label>
+            <select id="chat-hand" aria-label="Vincular una mano">
+              <option value="">Sin mano vinculada</option>
+            </select>
+            <label class="sr-only" for="chat-input">Escribir mensaje</label>
+            <textarea id="chat-input" maxlength="2000" rows="2" placeholder="Escribí un mensaje para el grupo…" aria-label="Escribir mensaje"></textarea>
+            <button class="button button-primary" id="chat-send" type="submit">Enviar</button>
+          </form>
+        </div>
+      </section>
+      <section class="profiles-section" id="profiles">
+        <div class="section-heading">
+          <div><h2>Perfiles del grupo</h2><span class="hand-count">Estadísticas por nick de GGPoker</span></div>
+        </div>
+        <div class="profiles-grid" id="profiles-grid" role="list" aria-label="Perfiles de miembros del grupo"></div>
+      </section>
       <section class="preflop-section" id="preflop">
         <div class="section-heading preflop-heading">
           <div><h2>Tablas preflop</h2><span class="hand-count">Cash · 6-max</span></div>
@@ -165,6 +192,10 @@
   <dialog id="hand-dialog" class="hand-dialog replay-dialog">
     <div class="dialog-top"><span class="eyebrow">REVISIÓN DE MANO</span><button class="icon-button" id="close-dialog" aria-label="Cerrar">×</button></div>
     <div id="dialog-content"></div>
+  </dialog>
+  <dialog id="profile-dialog" class="hand-dialog profile-dialog" aria-labelledby="profile-dialog-title">
+    <div class="dialog-top"><span class="eyebrow">PERFIL DEL JUGADOR</span><button class="icon-button" id="close-profile-dialog" type="button" aria-label="Cerrar">×</button></div>
+    <div id="profile-dialog-content"></div>
   </dialog>
   <div class="beaver" id="beaver" aria-hidden="true">
     <svg viewBox="0 0 80 54">

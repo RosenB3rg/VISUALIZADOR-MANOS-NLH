@@ -6,6 +6,9 @@ Aplicación web para importar y revisar historiales de cash game de GGPoker. Usa
 
 - Registro e inicio de sesión con email y contraseña.
 - Grupos con invitación por código: todos sus miembros pueden ver las manos y resultados de los demás.
+- Chat compartido en tiempo real, con mensajes que pueden enlazar directamente a una mano del grupo.
+- Perfiles privados del grupo con nick de GGPoker, avatar y estadísticas de juego.
+- VPIP/PFR por acciones preflop del nick configurado; profit y posición más rentable solo en manos donde ese nick figura como Hero.
 - Filtro de dashboard por perfil o vista agregada del grupo.
 - Filtro de resultados y manos por día, semana, mes o año.
 - Tema claro/oscuro con preferencia guardada en el navegador.
@@ -46,3 +49,13 @@ Después de guardar las variables, vuelve a desplegar. En Supabase, configura la
 Cada persona crea una cuenta. Una crea el grupo y comparte el código de invitación; la otra lo ingresa al iniciar sesión. Dentro del grupo, el selector de perfiles permite ver el dashboard de cada miembro o el total compartido.
 
 La base usa Row Level Security: solo miembros del mismo grupo pueden leer sus manos y cada perfil solo puede borrar las que subió. Compartí el código de invitación únicamente con quienes quieras sumar al grupo.
+
+### Habilitar el chat en un proyecto existente
+
+Si el proyecto de Supabase ya estaba creado antes de agregar el chat, ejecuta [`supabase/chat-migration.sql`](./supabase/chat-migration.sql) una vez desde **SQL Editor**. La migración crea la tabla de mensajes, sus políticas de acceso y activa la sincronización en tiempo real. En instalaciones nuevas, `schema.sql` ya incluye estos cambios.
+
+### Habilitar perfiles en un proyecto existente
+
+Ejecuta [`supabase/profile-migration.sql`](./supabase/profile-migration.sql) desde **SQL Editor** para agregar los nicks de GGPoker y configurar el almacenamiento privado de avatares. Los perfiles y sus fotos solo son visibles para miembros del mismo grupo.
+
+Cada miembro configura el nick tal como aparece en los historiales. VPIP/PFR usan las acciones preflop de ese jugador; las estadísticas de profit por posición se calculan solo cuando el historial lo identifica como Hero. Los avatares aceptan JPG, PNG o WebP de hasta 2 MB.
