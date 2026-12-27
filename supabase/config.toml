@@ -1,0 +1,4 @@
+project_id = "river-nlh"
+
+[functions.analyze-hand]
+verify_jwt = true

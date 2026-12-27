@@ -7,10 +7,12 @@ Aplicación web para importar y revisar historiales de cash game de GGPoker. Usa
 - Registro e inicio de sesión con email y contraseña.
 - Grupos con invitación por código: todos sus miembros pueden ver las manos y resultados de los demás.
 - Chat compartido en tiempo real, con mensajes que pueden enlazar directamente a una mano del grupo.
+- Análisis educativo de manos con Gemini, bajo demanda y sin enviar nombres ni guardar las respuestas.
 - Perfiles privados del grupo con nick de GGPoker, avatar y estadísticas de juego.
-- VPIP/PFR por acciones preflop de Hero en las manos atribuidas a cada usuario; una mano compartida puede contar para varios perfiles sin repetirse en el grupo.
+- VPIP/PFR por acciones preflop de Hero, BB/100 (ciegas grandes netas por 100 manos) y posiciones con mayor/menor profit en las manos atribuidas a cada usuario; una mano compartida puede contar para varios perfiles sin repetirse en el grupo.
 - Filtro de dashboard por perfil o vista agregada del grupo.
 - Filtro de resultados y manos por día, semana, mes o año.
+- Gráfica de profit acumulado en Sesiones, sincronizada con el perfil y período seleccionados.
 - Tema claro/oscuro con preferencia guardada en el navegador.
 - Sincronización en vivo de manos nuevas entre los miembros del grupo.
 - Importación de historiales `.txt` y `.zip` en lotes, con conteo de nuevas, duplicadas y bloques no interpretados; replay calle por calle y fichas visuales en las apuestas.
@@ -59,3 +61,19 @@ Si el proyecto de Supabase ya estaba creado antes de agregar el chat, ejecuta [`
 Ejecuta [`supabase/profile-migration.sql`](./supabase/profile-migration.sql) desde **SQL Editor** para agregar los nicks de GGPoker y configurar el almacenamiento privado de avatares. Los perfiles y sus fotos solo son visibles para miembros del mismo grupo.
 
 Para que una misma mano pueda atribuirse a más de un miembro sin duplicarse en la lista compartida, ejecuta [`supabase/hand-ownership-migration.sql`](./supabase/hand-ownership-migration.sql) una vez desde **SQL Editor** antes de desplegar esta versión. La migración conserva las atribuciones existentes y prepara la limpieza individual. VPIP/PFR usan las acciones preflop de Hero; profit y posición se calculan con las manos atribuidas a cada cuenta. El nick de GGPoker del perfil es opcional e informativo. Los avatares aceptan JPG, PNG o WebP de hasta 2 MB.
+
+### Habilitar análisis con Gemini
+
+1. Crea una clave de Gemini API en Google AI Studio. La suscripción de Gemini Pro no necesariamente incluye cuota de API; la disponibilidad y los límites gratuitos dependen de Google y pueden cambiar.
+2. Instala y autentica Supabase CLI, y vincula el proyecto:
+   ```sh
+   supabase login
+   supabase link --project-ref TU_PROJECT_REF
+   ```
+3. Guarda `GEMINI_API_KEY` como secreto de la Edge Function desde el dashboard de Supabase (**Edge Functions → Secrets**) o con `supabase secrets set`. No la agregues a `.env`, al frontend ni al repositorio. `GEMINI_MODEL` es opcional; por defecto se usa `gemini-3.5-flash-lite`.
+4. Despliega la función:
+   ```sh
+   supabase functions deploy analyze-hand
+   ```
+
+El botón aparece en la revisión de cada mano. La función valida la sesión y el acceso al grupo mediante RLS, obtiene la mano y envía a Gemini una versión sin nombres, identificador ni fecha. La respuesta se muestra en pantalla y no se guarda. Es feedback orientativo, no un análisis de solver; el uso está sujeto a las cuotas y condiciones del proveedor. En el nivel gratuito, Google indica que puede usar las entradas y respuestas para mejorar sus productos; revisa sus términos antes de enviar historiales.

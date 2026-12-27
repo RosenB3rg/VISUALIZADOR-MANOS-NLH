@@ -105,9 +105,9 @@
           <div class="stat-foot">Historial importado</div>
         </article>
         <article class="stat-card">
-          <div class="stat-label">PROMEDIO POR MANO</div>
-          <div class="stat-value" id="average-profit">$0.00</div>
-          <div class="stat-foot">Profit total ÷ manos</div>
+          <div class="stat-label">BB/100 <span class="info-dot" title="Ciegas grandes ganadas o perdidas por cada 100 manos">i</span></div>
+          <div class="stat-value" id="bb-per-100">—</div>
+          <div class="stat-foot">Ciegas grandes / 100 manos · <span id="bb-per-100-hands">0 manos válidas</span></div>
         </article>
         <article class="stat-card stat-card-accent">
           <div class="stat-label">RESULTADO <span class="period-tag" id="chart-period-tag">GLOBAL</span></div>
@@ -127,6 +127,21 @@
             <label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="Buscar mano o jugador..." aria-label="Buscar mano o jugador"></label>
             <label class="select-wrap"><span class="sr-only">Ordenar manos</span><select id="sort-select"><option value="date-desc">Más recientes</option><option value="date-asc">Más antiguas</option><option value="profit-desc">Mayor profit</option><option value="profit-asc">Menor profit</option></select></label>
           </div>
+        </div>
+
+        <div class="sessions-chart">
+          <div class="sessions-chart-heading">
+            <div><strong>Evolución del profit</strong><span id="sessions-chart-caption">En todas tus sesiones</span></div>
+            <strong id="sessions-chart-total">$0.00</strong>
+          </div>
+          <div class="sessions-chart-plot">
+            <svg viewBox="0 0 800 200" role="img" aria-label="Profit acumulado durante el período seleccionado">
+              <path class="chart-fill" id="sessions-chart-fill" d=""></path>
+              <path class="chart-line" id="sessions-chart-line" d=""></path>
+            </svg>
+            <div class="sessions-chart-empty" id="sessions-chart-empty" hidden>No hay resultados para graficar en este período.</div>
+          </div>
+          <div class="sessions-chart-axis"><span id="sessions-chart-start"></span><span id="sessions-chart-end"></span></div>
         </div>
 
         <div class="table-wrap">
@@ -192,6 +207,13 @@
   <dialog id="hand-dialog" class="hand-dialog replay-dialog">
     <div class="dialog-top"><span class="eyebrow">REVISIÓN DE MANO</span><button class="icon-button" id="close-dialog" aria-label="Cerrar">×</button></div>
     <div id="dialog-content"></div>
+  </dialog>
+  <dialog id="ai-analysis-dialog" class="hand-dialog ai-analysis-dialog" aria-labelledby="ai-analysis-title">
+    <div class="dialog-top"><span class="eyebrow">FEEDBACK EDUCATIVO · GEMINI</span><button class="icon-button" id="close-ai-analysis" type="button" aria-label="Cerrar análisis">×</button></div>
+    <h2 class="dialog-title" id="ai-analysis-title">Análisis de mano</h2>
+    <p class="ai-analysis-note">Orientativo y no equivalente a un solver. Se envían acciones, cartas, stacks y resultado sin nombres, ID ni fecha; el análisis no se guarda en la base de River. En el nivel gratuito, Google puede usar el contenido para mejorar sus productos.</p>
+    <div class="ai-analysis-status" id="ai-analysis-status" role="status" aria-live="polite" hidden></div>
+    <pre class="ai-analysis-result" id="ai-analysis-result" hidden></pre>
   </dialog>
   <dialog id="profile-dialog" class="hand-dialog profile-dialog" aria-labelledby="profile-dialog-title">
     <div class="dialog-top"><span class="eyebrow">PERFIL DEL JUGADOR</span><button class="icon-button" id="close-profile-dialog" type="button" aria-label="Cerrar">×</button></div>

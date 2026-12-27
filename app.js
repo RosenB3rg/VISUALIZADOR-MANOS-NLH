@@ -40,6 +40,8 @@ const state = {
   profileSaving: false,
   handsChannel: null,
   handsRefreshTimer: null,
+  aiAnalysisCache: new Map(),
+  aiAnalyzingHandKey: null,
   authSubscription: null,
   authMode: "signin",
   workspaceLoading: false,
@@ -84,7 +86,15 @@ const elements = {
   migrate: document.querySelector("#migrate-button"),
   totalProfit: document.querySelector("#total-profit"),
   totalHands: document.querySelector("#total-hands"),
-  averageProfit: document.querySelector("#average-profit"),
+  bbPer100: document.querySelector("#bb-per-100"),
+  bbPer100Hands: document.querySelector("#bb-per-100-hands"),
+  sessionsChartLine: document.querySelector("#sessions-chart-line"),
+  sessionsChartFill: document.querySelector("#sessions-chart-fill"),
+  sessionsChartTotal: document.querySelector("#sessions-chart-total"),
+  sessionsChartCaption: document.querySelector("#sessions-chart-caption"),
+  sessionsChartStart: document.querySelector("#sessions-chart-start"),
+  sessionsChartEnd: document.querySelector("#sessions-chart-end"),
+  sessionsChartEmpty: document.querySelector("#sessions-chart-empty"),
   chartTotal: document.querySelector("#chart-total"),
   chartPeriodTag: document.querySelector("#chart-period-tag"),
   profitPeriodCaption: document.querySelector("#profit-period-caption"),
@@ -106,6 +116,10 @@ const elements = {
   clear: document.querySelector("#clear-button"),
   dialog: document.querySelector("#hand-dialog"),
   dialogContent: document.querySelector("#dialog-content"),
+  aiDialog: document.querySelector("#ai-analysis-dialog"),
+  aiAnalysisTitle: document.querySelector("#ai-analysis-title"),
+  aiAnalysisStatus: document.querySelector("#ai-analysis-status"),
+  aiAnalysisResult: document.querySelector("#ai-analysis-result"),
   toast: document.querySelector("#toast")
 };
 
@@ -616,6 +630,30 @@ function money(value, currency) {
   return `${value < 0 ? "−" : ""}${mark}${Math.abs(value).toFixed(2)}`;
 }
 
+function calculateBbPer100(hands) {
+  let bigBlindsWon = 0;
+  let handsCounted = 0;
+  for (const hand of hands) {
+    if (!Number.isFinite(hand.profit) || !Number.isFinite(hand.bigBlind) || hand.bigBlind <= 0) continue;
+    bigBlindsWon += hand.profit / hand.bigBlind;
+    handsCounted++;
+  }
+  return {
+    value: handsCounted ? bigBlindsWon / handsCounted * 100 : null,
+    hands: handsCounted
+  };
+}
+
+function formatBbPer100(value) {
+  if (!Number.isFinite(value)) return "—";
+  const formatted = new Intl.NumberFormat("es-AR", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  }).format(Math.abs(value));
+  const sign = value > 0 ? "+" : value < 0 ? "−" : "";
+  return `${sign}${formatted} bb`;
+}
+
 function parseAmount(text) {
   const match = String(text).replace(/,/g, ".").match(/(?:[$€£]\s*)?(\d+(?:\.\d+)?)/);
   return match ? Number(match[1]) : null;
@@ -955,6 +993,7 @@ function render() {
   const validProfits = profileHands.map(hand => hand.profit).filter(Number.isFinite);
   const total = validProfits.reduce((sum, value) => sum + value, 0);
   const currency = profileHands[0]?.currency || "$";
+  const bbStats = calculateBbPer100(profileHands);
   const period = elements.periodFilter.value;
   const periodLabels = { all: "GLOBAL", day: "DÍA", week: "SEMANA", month: "MES", year: "AÑO" };
   const periodCaptions = {
@@ -967,11 +1006,14 @@ function render() {
   elements.totalProfit.textContent = money(total, currency);
   elements.totalProfit.className = `stat-value ${total > 0 ? "profit positive" : total < 0 ? "profit negative" : ""}`;
   elements.totalHands.textContent = profileHands.length.toLocaleString("es-AR");
-  elements.averageProfit.textContent = money(validProfits.length ? total / validProfits.length : 0, currency);
+  elements.bbPer100.textContent = formatBbPer100(bbStats.value);
+  elements.bbPer100.className = `stat-value ${bbStats.value > 0 ? "profit positive" : bbStats.value < 0 ? "profit negative" : ""}`;
+  elements.bbPer100Hands.textContent = `${bbStats.hands.toLocaleString("es-AR")} manos válidas`;
   elements.chartTotal.textContent = money(total, currency);
   elements.chartPeriodTag.textContent = periodLabels[period] || "GLOBAL";
   elements.profitPeriodCaption.textContent = periodCaptions[period] || periodCaptions.all;
   renderChart(profileHands);
+  renderSessionsChart(profileHands, currency, periodCaptions[period] || periodCaptions.all);
   const hands = getVisibleHands(profileHands);
   elements.handCount.textContent = `${profileHands.length} ${profileHands.length === 1 ? "mano" : "manos"}`;
   elements.showingCount.textContent = `Mostrando ${hands.length} ${hands.length === 1 ? "mano" : "manos"}`;
@@ -1047,16 +1089,23 @@ function getPlayerPosition(hand, playerName) {
   const players = [...(hand.players || [])].sort((a, b) => a.seat - b.seat);
   const buttonIndex = players.findIndex(player => /button/i.test(player.position || ""));
   const playerIndex = players.findIndex(player => normalizePlayerName(player.name) === playerName);
-  const positionsByPlayerCount = {
-    2: ["BTN", "BB"],
-    3: ["BTN", "SB", "BB"],
-    4: ["BTN", "SB", "BB", "UTG"],
-    5: ["BTN", "SB", "BB", "UTG", "CO"],
-    6: ["BTN", "SB", "BB", "UTG", "HJ", "CO"]
-  };
-  const positionOrder = positionsByPlayerCount[players.length];
-  if (buttonIndex < 0 || playerIndex < 0 || !positionOrder) return null;
-  return positionOrder[(playerIndex - buttonIndex + players.length) % players.length];
+  const playerCount = players.length;
+  if (buttonIndex < 0 || playerIndex < 0 || playerCount < 2) return null;
+
+  const earlyPositions = playerCount >= 4
+    ? ["UTG", ...Array.from(
+      { length: Math.max(0, playerCount - 6) },
+      (_, index) => `UTG+${index + 1}`
+    )]
+    : [];
+  const positionOrder = playerCount === 2
+    ? ["BTN", "BB"]
+    : ["BTN", "SB", "BB", ...earlyPositions, ...(playerCount >= 6 ? ["HJ"] : []), ...(playerCount >= 5 ? ["CO"] : [])];
+  const smallBlindIndex = players.findIndex(player => /small blind/i.test(player.position || ""));
+  const counterclockwise = smallBlindIndex === (buttonIndex - 1 + playerCount) % playerCount;
+  const offset = (playerIndex - buttonIndex + playerCount) % playerCount;
+  const positionIndex = counterclockwise ? (playerCount - offset) % playerCount : offset;
+  return positionOrder[positionIndex] || null;
 }
 
 function calculateProfileStats(profile) {
@@ -1067,10 +1116,15 @@ function calculateProfileStats(profile) {
     heroHands: 0,
     netProfit: 0,
     currency: "$",
-    positionProfits: {}
+    positionProfits: {},
+    bbPer100: null,
+    bbHands: 0
   };
 
   const uploadedHands = state.hands.filter(hand => hand.ownerIds.includes(profile.id));
+  const bbStats = calculateBbPer100(uploadedHands);
+  stats.bbPer100 = bbStats.value;
+  stats.bbHands = bbStats.hands;
   for (const hand of uploadedHands) {
     const heroName = normalizePlayerName(hand.hero);
     if (!heroName) continue;
@@ -1100,7 +1154,12 @@ function calculateProfileStats(profile) {
 
 function getBestPosition(stats) {
   return Object.entries(stats.positionProfits)
-    .sort((left, right) => right[1].profit - left[1].profit)[0] || null;
+    .sort((left, right) => right[1].profit - left[1].profit || left[0].localeCompare(right[0]))[0] || null;
+}
+
+function getWorstPosition(stats) {
+  return Object.entries(stats.positionProfits)
+    .sort((left, right) => left[1].profit - right[1].profit || left[0].localeCompare(right[0]))[0] || null;
 }
 
 function profileAvatarContent(profile, imageClass) {
@@ -1126,6 +1185,7 @@ function renderProfiles() {
     ? state.profiles.map(profile => {
       const stats = calculateProfileStats(profile);
       const bestPosition = getBestPosition(stats);
+      const worstPosition = getWorstPosition(stats);
       const handsLabel = stats.handsPlayed.toLocaleString("es-AR");
       const vpip = stats.handsPlayed ? `${Math.round(stats.vpipHands / stats.handsPlayed * 100)}%` : "—";
       const pfr = stats.handsPlayed ? `${Math.round(stats.pfrHands / stats.handsPlayed * 100)}%` : "—";
@@ -1134,7 +1194,7 @@ function renderProfiles() {
         <span class="profile-card-name">${escapeHtml(profile.display_name)}</span>
         <span class="profile-card-nick">${profile.poker_name ? `@${escapeHtml(profile.poker_name)}` : "Nick de GGPoker opcional"}</span>
         <span class="profile-card-stats">${handsLabel} manos · VPIP ${vpip} · PFR ${pfr}</span>
-        <span class="profile-card-position">${bestPosition ? `Mejor posición: ${bestPosition[0]} · ${money(bestPosition[1].profit, stats.currency)}` : "Posición: sin datos suficientes"}</span>
+        <span class="profile-card-position">${bestPosition ? `Más ganadora: ${bestPosition[0]} · Menos ganadora: ${worstPosition[0]}` : "Posición: sin datos suficientes"}</span>
       </button>`;
     }).join("")
     : `<p class="profiles-empty">Todavía no hay perfiles para mostrar.</p>`;
@@ -1145,6 +1205,7 @@ function renderProfileDialog(profile) {
   state.selectedProfileId = profile.id;
   const stats = calculateProfileStats(profile);
   const bestPosition = getBestPosition(stats);
+  const worstPosition = getWorstPosition(stats);
   const isOwnProfile = profile.id === state.user?.id;
   const heading = `<div class="profile-identity">
     <span class="profile-dialog-avatar">${profileAvatarContent(profile, "profile-dialog-image")}</span>
@@ -1155,8 +1216,10 @@ function renderProfileDialog(profile) {
     ${profileMetric("Manos analizadas", stats.handsPlayed.toLocaleString("es-AR"))}
     ${profileMetric("VPIP", stats.handsPlayed ? `${Math.round(stats.vpipHands / stats.handsPlayed * 100)}%` : "—", `${stats.vpipHands} manos voluntarias`)}
     ${profileMetric("PFR", stats.handsPlayed ? `${Math.round(stats.pfrHands / stats.handsPlayed * 100)}%` : "—", `${stats.pfrHands} manos con subida preflop`)}
+    ${profileMetric("BB/100", formatBbPer100(stats.bbPer100), `${stats.bbHands.toLocaleString("es-AR")} manos con ciega grande identificada`)}
     ${profileMetric("Profit como Hero", money(stats.netProfit, stats.currency), `${stats.heroHands} manos propias`)}
-    ${profileMetric("Mejor posición", bestPosition ? `${bestPosition[0]} · ${money(bestPosition[1].profit, stats.currency)}` : "—", bestPosition ? `${bestPosition[1].hands} manos como Hero` : "Sin datos posicionales")}
+    ${profileMetric("Posición más ganadora", bestPosition?.[0] || "—")}
+    ${profileMetric("Posición menos ganadora", worstPosition?.[0] || "—")}
   </div>`;
 
   if (isOwnProfile && state.profileEditing) {
@@ -1174,6 +1237,66 @@ function renderProfileDialog(profile) {
   elements.profileDialogContent.innerHTML = `${heading}${metricCards}
     <p class="profile-stats-note">VPIP y PFR se calculan sobre las manos atribuidas a este usuario, usando las acciones preflop de Hero. Profit y posición usan el resultado de esas mismas manos.</p>
     ${isOwnProfile ? `<button class="button button-primary profile-edit-button" type="button" data-profile-action="edit">Editar mi perfil</button>` : ""}`;
+}
+
+async function requestHandAnalysis(hand, button) {
+  const cacheKey = `${state.group.id}:${hand.id}`;
+  const cachedAnalysis = state.aiAnalysisCache.get(cacheKey);
+  elements.aiAnalysisTitle.textContent = `Análisis de la mano #${hand.id}`;
+  elements.aiAnalysisResult.hidden = false;
+  elements.aiAnalysisStatus.hidden = true;
+  if (cachedAnalysis) {
+    elements.aiAnalysisResult.textContent = cachedAnalysis;
+    button.textContent = "Ver análisis";
+    elements.aiDialog.showModal();
+    return;
+  }
+  if (state.aiAnalyzingHandKey) {
+    showToast("Ya hay un análisis en curso.");
+    return;
+  }
+
+  state.aiAnalyzingHandKey = cacheKey;
+  button.disabled = true;
+  button.textContent = "Analizando…";
+  elements.aiAnalysisResult.hidden = true;
+  elements.aiAnalysisStatus.hidden = false;
+  elements.aiAnalysisStatus.textContent = "Analizando las decisiones de la mano…";
+  elements.aiDialog.showModal();
+  try {
+    const { data, error } = await state.supabase.functions.invoke("analyze-hand", {
+      body: { groupId: state.group.id, handKey: hand.id }
+    });
+    if (error) throw error;
+    if (typeof data?.analysis !== "string" || !data.analysis.trim()) {
+      throw new Error("El servicio devolvió un análisis vacío. Inténtalo nuevamente.");
+    }
+    state.aiAnalysisCache.set(cacheKey, data.analysis);
+    elements.aiAnalysisResult.textContent = data.analysis;
+    elements.aiAnalysisResult.hidden = false;
+    elements.aiAnalysisStatus.hidden = true;
+    button.textContent = "Ver análisis";
+  } catch (error) {
+    console.error("No se pudo analizar la mano con IA.", error);
+    elements.aiAnalysisStatus.textContent = `No se pudo completar el análisis: ${await getHandAnalysisErrorMessage(error)}`;
+    button.textContent = "Reintentar análisis";
+  } finally {
+    state.aiAnalyzingHandKey = null;
+    button.disabled = false;
+  }
+}
+
+async function getHandAnalysisErrorMessage(error) {
+  const context = error && typeof error === "object" && "context" in error ? error.context : null;
+  if (context instanceof Response) {
+    try {
+      const body = await context.clone().json();
+      if (typeof body?.error === "string") return body.error;
+    } catch {
+      return "El servicio devolvió un error que no se pudo interpretar.";
+    }
+  }
+  return error instanceof Error ? error.message : "Verifica la configuración e inténtalo nuevamente.";
 }
 
 function openProfile(profileId) {
@@ -1333,24 +1456,71 @@ function renderPreflopChart() {
   elements.preflopRangeCount.textContent = `≈ ${(comboCount / 1326 * 100).toFixed(0)}% de las combinaciones`;
 }
 
-function renderChart(hands) {
+function cumulativeProfitSeries(hands) {
   const ordered = hands
     .filter(hand => Number.isFinite(hand.profit))
-    .sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0));
+    .sort((a, b) => {
+      const dateA = a.date ? new Date(a.date).getTime() : Infinity;
+      const dateB = b.date ? new Date(b.date).getTime() : Infinity;
+      return (Number.isFinite(dateA) ? dateA : Infinity) - (Number.isFinite(dateB) ? dateB : Infinity);
+    });
   const cumulative = [0];
-  for (const hand of ordered) cumulative.push(cumulative[cumulative.length - 1] + hand.profit);
-  const minimum = Math.min(...cumulative);
-  const maximum = Math.max(...cumulative);
+  let minimum = 0;
+  let maximum = 0;
+  for (const hand of ordered) {
+    const total = cumulative[cumulative.length - 1] + hand.profit;
+    cumulative.push(total);
+    minimum = Math.min(minimum, total);
+    maximum = Math.max(maximum, total);
+  }
+  return { ordered, cumulative, minimum, maximum, total: cumulative[cumulative.length - 1] };
+}
+
+function setChartPaths(series, width, height, lineElement, fillElement) {
+  if (!series.ordered.length) {
+    lineElement.setAttribute("d", "");
+    fillElement.setAttribute("d", "");
+    return;
+  }
+  const { cumulative, minimum, maximum } = series;
   const span = maximum - minimum;
   const points = cumulative.map((value, index) => {
-    const x = cumulative.length === 1 ? 0 : (index / (cumulative.length - 1)) * 250;
-    const y = span === 0 ? 30 : 5 + ((maximum - value) / span) * 44;
+    const x = cumulative.length === 1 ? 0 : (index / (cumulative.length - 1)) * width;
+    const y = span === 0 ? height / 2 : 5 + ((maximum - value) / span) * (height - 10);
     return [x, y];
   });
   const line = points.map(([x, y], index) => `${index ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
-  const fill = `${line} L250 56 L0 56 Z`;
-  document.querySelector("#chart-line").setAttribute("d", line);
-  document.querySelector("#chart-fill").setAttribute("d", fill);
+  const fill = `${line} L${width} ${height} L0 ${height} Z`;
+  lineElement.setAttribute("d", line);
+  fillElement.setAttribute("d", fill);
+}
+
+function renderChart(hands) {
+  const series = cumulativeProfitSeries(hands);
+  setChartPaths(
+    series,
+    250,
+    56,
+    document.querySelector("#chart-line"),
+    document.querySelector("#chart-fill")
+  );
+}
+
+function renderSessionsChart(hands, currency, periodCaption) {
+  const series = cumulativeProfitSeries(hands);
+  setChartPaths(series, 800, 200, elements.sessionsChartLine, elements.sessionsChartFill);
+  elements.sessionsChartTotal.textContent = money(series.total, currency);
+  elements.sessionsChartCaption.textContent = periodCaption;
+  elements.sessionsChartEmpty.hidden = series.ordered.length > 0;
+  const dateFormatter = new Intl.DateTimeFormat("es-AR", { day: "2-digit", month: "short", year: "numeric" });
+  const firstDatedHand = series.ordered.find(hand => hand.date && Number.isFinite(new Date(hand.date).getTime()));
+  const lastDatedHand = [...series.ordered].reverse().find(hand => hand.date && Number.isFinite(new Date(hand.date).getTime()));
+  elements.sessionsChartStart.textContent = firstDatedHand
+    ? dateFormatter.format(new Date(firstDatedHand.date))
+    : "";
+  elements.sessionsChartEnd.textContent = lastDatedHand && lastDatedHand !== firstDatedHand
+    ? dateFormatter.format(new Date(lastDatedHand.date))
+    : "";
 }
 
 function escapeHtml(value) {
@@ -1406,6 +1576,7 @@ function showHand(hand) {
       <div><h2 class="dialog-title">Mano #${escapeHtml(hand.id)}</h2><div class="dialog-meta">${escapeHtml(hand.table)} · ${escapeHtml(hand.stakes)} · ${escapeHtml(formatDate(hand.date))}</div></div>
       <div class="replay-heading-actions">
         <div class="replay-result"><span>Resultado neto${hand.hero ? ` · ${escapeHtml(hand.hero)}` : ""}</span><strong class="profit ${hand.profit > 0 ? "positive" : hand.profit < 0 ? "negative" : "neutral"}">${money(hand.profit, hand.currency)}</strong></div>
+        <button class="button button-secondary analyze-hand-button" id="analyze-hand-button" type="button">Analizar mano con IA</button>
         <button class="button button-secondary share-hand-button" id="share-hand-button" type="button">Compartir en chat</button>
       </div>
     </div>
@@ -1423,6 +1594,9 @@ function showHand(hand) {
         <div class="replay-history" id="replay-history"></div>
       </aside>
     </div>`;
+  document.querySelector("#analyze-hand-button").addEventListener("click", event => {
+    requestHandAnalysis(hand, event.currentTarget);
+  });
   document.querySelector("#share-hand-button").addEventListener("click", () => {
     state.chatHandKey = hand.id;
     renderChat();
@@ -1817,6 +1991,10 @@ document.querySelector("#close-dialog").addEventListener("click", () => elements
 elements.dialog.addEventListener("close", () => elements.dialog.removeEventListener("keydown", handleReplayKeydown));
 elements.dialog.addEventListener("click", event => {
   if (event.target === elements.dialog) elements.dialog.close();
+});
+document.querySelector("#close-ai-analysis").addEventListener("click", () => elements.aiDialog.close());
+elements.aiDialog.addEventListener("click", event => {
+  if (event.target === elements.aiDialog) elements.aiDialog.close();
 });
 
 initializeTheme();
