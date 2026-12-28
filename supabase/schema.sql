@@ -42,6 +42,17 @@ create table public.hand_owners (
   foreign key (group_id, owner_id) references public.group_members (group_id, user_id) on delete cascade
 );
 
+create table public.hand_uploads (
+  group_id uuid not null,
+  hand_key text not null,
+  user_id uuid not null,
+  payload jsonb not null,
+  created_at timestamptz not null default now(),
+  primary key (group_id, hand_key, user_id),
+  foreign key (group_id, hand_key) references public.hands (group_id, hand_key) on delete cascade,
+  foreign key (group_id, user_id) references public.group_members (group_id, user_id) on delete cascade
+);
+
 create table public.hand_annotations (
   group_id uuid not null,
   hand_key text not null,
@@ -81,6 +92,7 @@ create table public.chat_messages (
 create index hands_group_created_idx on public.hands (group_id, created_at desc);
 create index hands_group_owner_idx on public.hands (group_id, owner_id);
 create index hand_owners_group_owner_idx on public.hand_owners (group_id, owner_id);
+create index hand_uploads_group_user_idx on public.hand_uploads (group_id, user_id);
 create index hand_annotations_group_hand_idx on public.hand_annotations (group_id, hand_key);
 create index hand_notes_group_hand_street_idx on public.hand_notes (group_id, hand_id, street);
 create index chat_messages_group_created_idx on public.chat_messages (group_id, created_at);
@@ -99,6 +111,12 @@ begin
       where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'hand_owners'
     ) then
       execute 'alter publication supabase_realtime add table public.hand_owners';
+    end if;
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'hand_uploads'
+    ) then
+      execute 'alter publication supabase_realtime add table public.hand_uploads';
     end if;
     if not exists (
       select 1 from pg_publication_tables
@@ -170,6 +188,9 @@ begin
 
   delete from public.hand_owners
   where group_id = target_group and owner_id = auth.uid();
+
+  delete from public.hand_uploads
+  where group_id = target_group and user_id = auth.uid();
 
   delete from public.hands h
   where h.group_id = target_group
@@ -272,6 +293,7 @@ alter table public.groups enable row level security;
 alter table public.group_members enable row level security;
 alter table public.hands enable row level security;
 alter table public.hand_owners enable row level security;
+alter table public.hand_uploads enable row level security;
 alter table public.hand_annotations enable row level security;
 alter table public.hand_notes enable row level security;
 alter table public.chat_messages enable row level security;
@@ -308,6 +330,14 @@ using (public.is_group_member(group_id));
 create policy "Members can attribute hands to themselves"
 on public.hand_owners for insert to authenticated
 with check (owner_id = auth.uid() and public.is_group_member(group_id));
+
+create policy "Members can read hand uploads in their groups"
+on public.hand_uploads for select to authenticated
+using (public.is_group_member(group_id));
+
+create policy "Members can save their own hand uploads"
+on public.hand_uploads for insert to authenticated
+with check (user_id = auth.uid() and public.is_group_member(group_id));
 
 create policy "Members can read hand annotations in their groups"
 on public.hand_annotations for select to authenticated
@@ -375,6 +405,7 @@ grant select, update on public.profiles to authenticated;
 grant select on public.groups, public.group_members to authenticated;
 grant select, insert on public.hands to authenticated;
 grant select, insert on public.hand_owners to authenticated;
+grant select, insert on public.hand_uploads to authenticated;
 grant select, insert, update, delete on public.hand_annotations to authenticated;
 grant select, insert, update, delete on public.hand_notes to authenticated;
 grant select, insert on public.chat_messages to authenticated;

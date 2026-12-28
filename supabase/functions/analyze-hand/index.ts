@@ -332,9 +332,11 @@ Deno.serve(async request => {
   const requestBody = asRecord(body);
   const groupId = typeof requestBody.groupId === "string" ? requestBody.groupId : "";
   const handKey = typeof requestBody.handKey === "string" ? requestBody.handKey : "";
+  const ownerId = typeof requestBody.ownerId === "string" ? requestBody.ownerId : "";
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(groupId)
     || !handKey.trim()
-    || handKey.length > 128) {
+    || handKey.length > 128
+    || (ownerId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ownerId))) {
     return jsonResponse({ error: "La mano seleccionada no es válida." }, 400);
   }
 
@@ -344,25 +346,51 @@ Deno.serve(async request => {
     });
     if (!userResponse.ok) return jsonResponse({ error: "La sesión venció. Volvé a iniciar sesión." }, 401);
 
-    const handUrl = new URL(`${supabaseUrl.replace(/\/$/, "")}/rest/v1/hands`);
-    handUrl.searchParams.set("select", "payload");
-    handUrl.searchParams.set("group_id", `eq.${groupId}`);
-    handUrl.searchParams.set("hand_key", `eq.${handKey}`);
-    handUrl.searchParams.set("limit", "1");
-    const handResponse = await fetch(handUrl, {
-      headers: { apikey: supabaseKey, Authorization: authorization }
-    });
-    if (!handResponse.ok) {
-      console.error("No se pudo leer la mano para analizarla.", handResponse.status);
-      return jsonResponse({ error: "No se pudo cargar la mano del grupo." }, 502);
+    let payload: unknown = null;
+    if (ownerId) {
+      const uploadUrl = new URL(`${supabaseUrl.replace(/\/$/, "")}/rest/v1/hand_uploads`);
+      uploadUrl.searchParams.set("select", "payload");
+      uploadUrl.searchParams.set("group_id", `eq.${groupId}`);
+      uploadUrl.searchParams.set("hand_key", `eq.${handKey}`);
+      uploadUrl.searchParams.set("user_id", `eq.${ownerId}`);
+      uploadUrl.searchParams.set("limit", "1");
+      const uploadResponse = await fetch(uploadUrl, {
+        headers: { apikey: supabaseKey, Authorization: authorization }
+      });
+      if (!uploadResponse.ok) {
+        console.error("No se pudo leer la carga individual para analizarla.", uploadResponse.status);
+        return jsonResponse({ error: "No se pudo cargar la mano del perfil seleccionado." }, 502);
+      }
+      const uploadRows: unknown = await uploadResponse.json();
+      const uploadRow = Array.isArray(uploadRows) ? asRecord(uploadRows[0]) : {};
+      payload = uploadRow.payload || null;
+      if (!payload) {
+        return jsonResponse({ error: "No se encontró la versión subida por este perfil. Reimportá la mano para analizarla." }, 404);
+      }
     }
-    const rows: unknown = await handResponse.json();
-    const firstRow = Array.isArray(rows) ? asRecord(rows[0]) : {};
-    if (!firstRow.payload) {
+    if (!payload) {
+      const handUrl = new URL(`${supabaseUrl.replace(/\/$/, "")}/rest/v1/hands`);
+      handUrl.searchParams.set("select", "payload");
+      handUrl.searchParams.set("group_id", `eq.${groupId}`);
+      handUrl.searchParams.set("hand_key", `eq.${handKey}`);
+      handUrl.searchParams.set("limit", "1");
+      const handResponse = await fetch(handUrl, {
+        headers: { apikey: supabaseKey, Authorization: authorization }
+      });
+      if (!handResponse.ok) {
+        console.error("No se pudo leer la mano para analizarla.", handResponse.status);
+        return jsonResponse({ error: "No se pudo cargar la mano del grupo." }, 502);
+      }
+      const rows: unknown = await handResponse.json();
+      const firstRow = Array.isArray(rows) ? asRecord(rows[0]) : {};
+      payload = firstRow.payload || null;
+    }
+
+    if (!payload) {
       return jsonResponse({ error: "La mano ya no está disponible en este grupo." }, 404);
     }
 
-    const review = anonymizeHand(firstRow.payload);
+    const review = anonymizeHand(payload);
     const prompt = [
       "Actuá como entrenador educativo de No-Limit Hold'em y respondé en español rioplatense, con claridad y concisión.",
       "Organizá la respuesta con estos títulos: Contexto, Preflop, Flop, Turn, River y Conclusión.",

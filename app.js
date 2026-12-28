@@ -25,6 +25,7 @@ const PREFLOP_RANGES = {
 };
 const state = {
   hands: [],
+  handUploads: [],
   localHands: loadHands(),
   selected: null,
   replayPlayers: [],
@@ -55,7 +56,10 @@ const state = {
   authSubscription: null,
   authMode: "signin",
   workspaceLoading: false,
-  toastTimer: null
+  toastTimer: null,
+  sessionsChart: null,
+  chartPoints: [],
+  chartHoverIndex: null
 };
 const elements = {
   authScreen: document.querySelector("#auth-screen"),
@@ -107,6 +111,21 @@ const elements = {
   sessionsChartEmpty: document.querySelector("#sessions-chart-empty"),
   chartTotal: document.querySelector("#chart-total"),
   chartPeriodTag: document.querySelector("#chart-period-tag"),
+  chartExpand: document.querySelector("#expand-sessions-chart"),
+  chartDialog: document.querySelector("#sessions-chart-dialog"),
+  chartDialogClose: document.querySelector("#close-sessions-chart"),
+  chartDialogCaption: document.querySelector("#sessions-chart-dialog-caption"),
+  chartDialogTotal: document.querySelector("#sessions-chart-dialog-total"),
+  chartDialogStart: document.querySelector("#sessions-chart-dialog-start"),
+  chartDialogEnd: document.querySelector("#sessions-chart-dialog-end"),
+  chartLargeLine: document.querySelector("#sessions-chart-large-line"),
+  chartLargeFill: document.querySelector("#sessions-chart-large-fill"),
+  chartLargePlot: document.querySelector("#sessions-chart-large-plot"),
+  chartInteraction: document.querySelector("#sessions-chart-interaction"),
+  chartHoverMarker: document.querySelector("#sessions-chart-hover-marker"),
+  chartHoverLine: document.querySelector("#sessions-chart-hover-line"),
+  chartHoverDot: document.querySelector("#sessions-chart-hover-dot"),
+  chartTooltip: document.querySelector("#sessions-chart-tooltip"),
   profitPeriodCaption: document.querySelector("#profit-period-caption"),
   handCount: document.querySelector("#hand-count"),
   showingCount: document.querySelector("#showing-count"),
@@ -165,7 +184,11 @@ function showAccountScreen(screen) {
 }
 
 function profileName(userId) {
-  return state.profiles.find(profile => profile.id === userId)?.display_name || "Miembro";
+  return getProfileById(userId)?.display_name || "Miembro";
+}
+
+function getProfileById(userId) {
+  return state.profiles.find(profile => profile.id === userId) || null;
 }
 
 async function fetchGroupHands() {
@@ -211,6 +234,26 @@ async function fetchGroupHands() {
       ownerNames: ownerIds.map(profileName)
     };
   });
+  const uploadRows = [];
+  for (let offset = 0; ; offset += HANDS_PAGE_SIZE) {
+    const { data, error } = await state.supabase
+      .from("hand_uploads")
+      .select("hand_key, user_id, payload, created_at")
+      .eq("group_id", state.group.id)
+      .order("created_at", { ascending: false })
+      .order("hand_key", { ascending: true })
+      .range(offset, offset + HANDS_PAGE_SIZE - 1);
+    if (error) throw error;
+    uploadRows.push(...data);
+    if (data.length < HANDS_PAGE_SIZE) break;
+  }
+  state.handUploads = uploadRows.map(row => ({
+    ...row.payload,
+    id: row.hand_key,
+    uploadUserId: row.user_id,
+    ownerIds: [row.user_id],
+    ownerNames: [profileName(row.user_id)]
+  }));
 }
 
 async function fetchGroupHandAnnotations() {
@@ -343,6 +386,15 @@ function subscribeToGroup() {
     .on("postgres_changes", {
       event: "*",
       schema: "public",
+      table: "hand_uploads",
+      filter: `group_id=eq.${state.group.id}`
+    }, payload => {
+      if (payload.eventType === "INSERT" && payload.new?.user_id === state.user?.id) return;
+      scheduleGroupHandsRefresh();
+    })
+    .on("postgres_changes", {
+      event: "*",
+      schema: "public",
       table: "hand_annotations",
       filter: `group_id=eq.${state.group.id}`
     }, () => {
@@ -423,6 +475,7 @@ async function initializeWorkspace(session) {
       state.group = null;
       state.profiles = [];
       state.hands = [];
+      state.handUploads = [];
       state.handAnnotations = [];
       state.chatMessages = [];
       state.handNotes = [];
@@ -505,6 +558,7 @@ async function initializeApp() {
       state.group = null;
       state.profiles = [];
       state.hands = [];
+      state.handUploads = [];
       state.handAnnotations = [];
       state.chatMessages = [];
       state.handNotes = [];
@@ -526,6 +580,12 @@ async function uploadHands(hands) {
   let attributed = 0;
   for (let offset = 0; offset < hands.length; offset += HANDS_UPLOAD_BATCH_SIZE) {
     const batch = hands.slice(offset, offset + HANDS_UPLOAD_BATCH_SIZE);
+    const uploadRows = batch.map(hand => ({
+      group_id: state.group.id,
+      hand_key: hand.id,
+      user_id: state.user.id,
+      payload: hand
+    }));
     const rows = batch.map(hand => ({
       group_id: state.group.id,
       owner_id: state.user.id,
@@ -554,12 +614,16 @@ async function uploadHands(hands) {
         hand_id: handIds.get(hand.id),
         owner_id: state.user.id
       }));
-      const { data: newOwnerships, error: ownershipError } = await state.supabase
+      const { error: ownershipError } = await state.supabase
         .from("hand_owners")
-        .upsert(ownershipRows, { onConflict: "group_id,hand_id,owner_id", ignoreDuplicates: true })
-        .select("hand_id");
+        .upsert(ownershipRows, { onConflict: "group_id,hand_id,owner_id", ignoreDuplicates: true });
       if (ownershipError) throw ownershipError;
-      attributed += newOwnerships?.length || 0;
+      const { data: newUploads, error: uploadError } = await state.supabase
+        .from("hand_uploads")
+        .upsert(uploadRows, { onConflict: "group_id,hand_key,user_id", ignoreDuplicates: true })
+        .select("hand_key");
+      if (uploadError) throw uploadError;
+      attributed += newUploads?.length || 0;
       showToast(`Importando manos: ${Math.min(offset + batch.length, hands.length).toLocaleString("es-AR")} / ${hands.length.toLocaleString("es-AR")}`);
     } catch (error) {
       if (groupInserted || attributed) {
@@ -966,6 +1030,9 @@ async function importFiles(files) {
       return;
     }
     const handsById = new Map(state.hands.map(hand => [hand.id, hand]));
+    const myUploads = new Set(state.handUploads
+      .filter(hand => hand.uploadUserId === state.user.id)
+      .map(hand => hand.id));
     const importedIds = new Set();
     const unique = [];
     let repeatedInFile = 0;
@@ -978,7 +1045,7 @@ async function importFiles(files) {
       }
       importedIds.add(hand.id);
       const existingHand = handsById.get(hand.id);
-      if (existingHand?.ownerIds.includes(state.user.id)) {
+      if (myUploads.has(hand.id)) {
         alreadyOwned++;
         continue;
       }
@@ -993,7 +1060,7 @@ async function importFiles(files) {
       "Resumen de importación",
       `Bloques detectados: ${seen.toLocaleString("es-AR")}`,
       `Nuevas para tu perfil: ${unique.length.toLocaleString("es-AR")}`,
-      `Ya compartidas en el grupo; se sumarán a tu perfil: ${alreadyInGroup.toLocaleString("es-AR")}`,
+      `Ya compartidas en el grupo; guardaremos tu propia versión sin duplicar la lista general: ${alreadyInGroup.toLocaleString("es-AR")}`,
       `Nuevas para el grupo: ${(unique.length - alreadyInGroup).toLocaleString("es-AR")}`,
       `Ya atribuidas a tu perfil: ${alreadyOwned.toLocaleString("es-AR")}`,
       `Repetidas dentro del archivo: ${repeatedInFile.toLocaleString("es-AR")}`,
@@ -1040,7 +1107,14 @@ function boardMarkup(hand, compact = true) {
 
 function getProfileHands() {
   const profileId = elements.profileFilter.value;
-  return profileId === "all" ? state.hands : state.hands.filter(hand => hand.ownerIds.includes(profileId));
+  return profileId === "all"
+    ? state.hands
+    : state.handUploads.filter(hand => hand.uploadUserId === profileId);
+}
+
+function findSelectedHand(handKey) {
+  const selectedHand = getProfileHands().find(hand => hand.id === handKey);
+  return selectedHand || state.hands.find(hand => hand.id === handKey) || null;
 }
 
 function getTableMaxPlayers(hand) {
@@ -1241,7 +1315,7 @@ async function saveHandAnnotation(hand, markers, note, fromDialog = false) {
 }
 
 function toggleHandMarker(handKey, markerId) {
-  const hand = state.hands.find(item => item.id === handKey);
+  const hand = findSelectedHand(handKey);
   if (!hand || !HAND_MARKERS.some(marker => marker.id === markerId)) return;
   const own = getOwnHandAnnotation(handKey);
   const markers = new Set(own?.markers || []);
@@ -1285,6 +1359,9 @@ function render() {
   if (period !== "all" && !hands.length) {
     document.querySelector("#empty-state-title").textContent = "No hay manos en este período";
     document.querySelector("#empty-state-copy").textContent = "Probá elegir otra fecha o un período más amplio.";
+  } else if (elements.profileFilter.value !== "all" && !profileHands.length) {
+    document.querySelector("#empty-state-title").textContent = "Este perfil todavía no tiene sus propias manos";
+    document.querySelector("#empty-state-copy").textContent = "Importá el historial de este jugador para ver su resultado real. Las manos de otros perfiles no se cuentan aquí.";
   } else {
     document.querySelector("#empty-state-title").textContent = "Todavía no hay manos";
     document.querySelector("#empty-state-copy").textContent = "Importa un historial de GGPoker para empezar a explorar tus sesiones.";
@@ -1303,7 +1380,8 @@ function render() {
       <td><span class="profit ${profitClass}">${money(hand.profit, hand.currency)}</span></td><td>${renderHandRowControls(hand)}</td>
     </tr>`;
   }).join("");
-  elements.clear.hidden = !state.hands.some(hand => hand.ownerIds.includes(state.user.id));
+  elements.clear.hidden = !state.handUploads.some(hand => hand.uploadUserId === state.user.id)
+    && !state.hands.some(hand => hand.ownerIds.includes(state.user.id));
   renderChat();
 }
 
@@ -1316,7 +1394,7 @@ function renderChat(scrollToBottom = false) {
     messagesElement.innerHTML = `<p class="chat-status">Todavía no hay mensajes. ¡Arranquen la conversación!</p>`;
   } else {
     messagesElement.innerHTML = state.chatMessages.map(message => {
-      const linkedHand = message.hand_key && state.hands.find(hand => hand.id === message.hand_key);
+      const linkedHand = message.hand_key && findSelectedHand(message.hand_key);
       const handReference = message.hand_key
         ? linkedHand
           ? `<button class="chat-hand-link" type="button" data-chat-hand-id="${escapeHtml(message.hand_key)}">♠ Mano #${escapeHtml(message.hand_key.slice(0, 14))} · ${escapeHtml(linkedHand.table || "Abrir revisión")}</button>`
@@ -1324,8 +1402,9 @@ function renderChat(scrollToBottom = false) {
         : "";
       const timestamp = new Intl.DateTimeFormat("es-AR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })
         .format(new Date(message.created_at));
+      const messageProfile = getProfileById(message.user_id);
       return `<article class="chat-message${message.user_id === state.user?.id ? " own-message" : ""}">
-        <div class="chat-message-meta"><strong>${escapeHtml(profileName(message.user_id))}</strong><time datetime="${escapeHtml(message.created_at)}">${escapeHtml(timestamp)}</time></div>
+        <div class="chat-message-meta"><span class="chat-avatar" aria-hidden="true">${profileAvatarContent(messageProfile, "chat-avatar-image")}</span><strong>${escapeHtml(profileName(message.user_id))}</strong><time datetime="${escapeHtml(message.created_at)}">${escapeHtml(timestamp)}</time></div>
         ${message.body ? `<p class="chat-message-body">${escapeHtml(message.body)}</p>` : ""}
         ${handReference}
       </article>`;
@@ -1437,7 +1516,7 @@ function calculateProfileStats(profile) {
     bbHands: 0
   };
 
-  const uploadedHands = state.hands.filter(hand => hand.ownerIds.includes(profile.id));
+  const uploadedHands = state.handUploads.filter(hand => hand.uploadUserId === profile.id);
   const bbStats = calculateBbPer100(uploadedHands);
   stats.bbPer100 = bbStats.value;
   stats.bbHands = bbStats.hands;
@@ -1483,6 +1562,19 @@ function profileAvatarContent(profile, imageClass) {
     return `<img class="${imageClass}" src="${escapeHtml(profile.avatarUrl)}" alt="">`;
   }
   return escapeHtml((profile?.display_name || "?").trim().charAt(0).toUpperCase() || "?");
+}
+
+function getHeroProfile(hand) {
+  const heroName = normalizePlayerName(hand.hero);
+  const owners = state.profiles.filter(profile => hand.ownerIds?.includes(profile.id));
+  const nickMatches = state.profiles.filter(profile =>
+    profile.poker_name && normalizePlayerName(profile.poker_name) === heroName
+  );
+  const ownedNickMatch = nickMatches.find(profile => owners.some(owner => owner.id === profile.id));
+  if (ownedNickMatch) return ownedNickMatch;
+  if (nickMatches.length === 1) return nickMatches[0];
+  if (owners.length === 1) return owners[0];
+  return owners.find(profile => profile.id === elements.profileFilter.value) || null;
 }
 
 function profileMetric(label, value, detail = "") {
@@ -1551,12 +1643,12 @@ function renderProfileDialog(profile) {
   }
 
   elements.profileDialogContent.innerHTML = `${heading}${metricCards}
-    <p class="profile-stats-note">VPIP y PFR se calculan sobre las manos atribuidas a este usuario, usando las acciones preflop de Hero. Profit y posición usan el resultado de esas mismas manos.</p>
+    <p class="profile-stats-note">VPIP, PFR, profit y posición se calculan sobre las manos subidas por este usuario, usando su propia versión del historial.</p>
     ${isOwnProfile ? `<button class="button button-primary profile-edit-button" type="button" data-profile-action="edit">Editar mi perfil</button>` : ""}`;
 }
 
 async function requestHandAnalysis(hand, button) {
-  const cacheKey = `${state.group.id}:${hand.id}`;
+  const cacheKey = `${state.group.id}:${hand.id}:${hand.uploadUserId || "group"}`;
   const cachedAnalysis = state.aiAnalysisCache.get(cacheKey);
   elements.aiAnalysisTitle.textContent = `Análisis de la mano #${hand.id}`;
   elements.aiAnalysisResult.hidden = false;
@@ -1581,7 +1673,7 @@ async function requestHandAnalysis(hand, button) {
   elements.aiDialog.showModal();
   try {
     const { data, error } = await state.supabase.functions.invoke("analyze-hand", {
-      body: { groupId: state.group.id, handKey: hand.id }
+      body: { groupId: state.group.id, handKey: hand.id, ownerId: hand.uploadUserId || null }
     });
     if (error) throw error;
     if (typeof data?.analysis !== "string" || !data.analysis.trim()) {
@@ -1798,17 +1890,21 @@ function setChartPaths(series, width, height, lineElement, fillElement) {
     fillElement.setAttribute("d", "");
     return;
   }
-  const { cumulative, minimum, maximum } = series;
-  const span = maximum - minimum;
-  const points = cumulative.map((value, index) => {
-    const x = cumulative.length === 1 ? 0 : (index / (cumulative.length - 1)) * width;
-    const y = span === 0 ? height / 2 : 5 + ((maximum - value) / span) * (height - 10);
-    return [x, y];
-  });
+  const points = getChartPoints(series, width, height);
   const line = points.map(([x, y], index) => `${index ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
   const fill = `${line} L${width} ${height} L0 ${height} Z`;
   lineElement.setAttribute("d", line);
   fillElement.setAttribute("d", fill);
+}
+
+function getChartPoints(series, width, height) {
+  const { cumulative, minimum, maximum } = series;
+  const span = maximum - minimum;
+  return cumulative.map((value, index) => {
+    const x = cumulative.length === 1 ? 0 : (index / (cumulative.length - 1)) * width;
+    const y = span === 0 ? height / 2 : 5 + ((maximum - value) / span) * (height - 10);
+    return [x, y];
+  });
 }
 
 function renderChart(hands) {
@@ -1824,6 +1920,9 @@ function renderChart(hands) {
 
 function renderSessionsChart(hands, currency, periodCaption) {
   const series = cumulativeProfitSeries(hands);
+  state.sessionsChart = { series, currency, periodCaption };
+  if (elements.chartDialog.open) showSessionsChartDialog();
+  elements.chartExpand.disabled = !series.ordered.length;
   setChartPaths(series, 800, 200, elements.sessionsChartLine, elements.sessionsChartFill);
   elements.sessionsChartTotal.textContent = money(series.total, currency);
   elements.sessionsChartCaption.textContent = periodCaption;
@@ -1837,6 +1936,78 @@ function renderSessionsChart(hands, currency, periodCaption) {
   elements.sessionsChartEnd.textContent = lastDatedHand && lastDatedHand !== firstDatedHand
     ? dateFormatter.format(new Date(lastDatedHand.date))
     : "";
+}
+
+function showSessionsChartDialog() {
+  const chart = state.sessionsChart;
+  if (!chart) return;
+  state.chartPoints = getChartPoints(chart.series, 1000, 300);
+  setChartPaths(chart.series, 1000, 300, elements.chartLargeLine, elements.chartLargeFill);
+  elements.chartDialogCaption.textContent = chart.periodCaption;
+  elements.chartDialogTotal.textContent = money(chart.series.total, chart.currency);
+  const dateFormatter = new Intl.DateTimeFormat("es-AR", { day: "2-digit", month: "short", year: "numeric" });
+  const firstDatedHand = chart.series.ordered.find(hand => hand.date && Number.isFinite(new Date(hand.date).getTime()));
+  const lastDatedHand = [...chart.series.ordered].reverse().find(hand => hand.date && Number.isFinite(new Date(hand.date).getTime()));
+  elements.chartDialogStart.textContent = firstDatedHand ? dateFormatter.format(new Date(firstDatedHand.date)) : "";
+  elements.chartDialogEnd.textContent = lastDatedHand && lastDatedHand !== firstDatedHand
+    ? dateFormatter.format(new Date(lastDatedHand.date))
+    : "";
+  elements.chartTooltip.hidden = true;
+  elements.chartHoverMarker.setAttribute("opacity", "0");
+  state.chartHoverIndex = null;
+  if (!elements.chartDialog.open) elements.chartDialog.showModal();
+}
+
+function showSessionsChartPoint(index) {
+  const chart = state.sessionsChart;
+  if (!chart?.series.ordered.length) return;
+  const pointIndex = Math.max(0, Math.min(index, chart.series.ordered.length - 1));
+  const [x, y] = state.chartPoints[pointIndex + 1];
+  const hand = chart.series.ordered[pointIndex];
+  const date = hand.date && Number.isFinite(new Date(hand.date).getTime())
+    ? formatDate(hand.date)
+    : "Fecha desconocida";
+  const cumulativeProfit = chart.series.cumulative[pointIndex + 1];
+  elements.chartHoverLine.setAttribute("x1", String(x));
+  elements.chartHoverLine.setAttribute("x2", String(x));
+  elements.chartHoverLine.setAttribute("y1", "0");
+  elements.chartHoverLine.setAttribute("y2", "300");
+  elements.chartHoverDot.setAttribute("cx", String(x));
+  elements.chartHoverDot.setAttribute("cy", String(y));
+  elements.chartHoverMarker.setAttribute("opacity", "1");
+  elements.chartTooltip.innerHTML = `<span>${escapeHtml(date)}</span><strong>${escapeHtml(money(cumulativeProfit, chart.currency))}</strong>`;
+  elements.chartTooltip.style.left = `${Math.max(14, Math.min(86, x / 10))}%`;
+  elements.chartTooltip.style.top = `${Math.max(16, Math.min(88, y / 3))}%`;
+  elements.chartTooltip.hidden = false;
+  state.chartHoverIndex = pointIndex;
+}
+
+function handleSessionsChartPointer(event) {
+  const chart = state.sessionsChart;
+  if (!chart?.series.ordered.length) return;
+  const plot = elements.chartLargePlot.getBoundingClientRect();
+  const position = Math.max(0, Math.min(1, (event.clientX - plot.left) / plot.width));
+  const index = Math.round(position * chart.series.ordered.length) - 1;
+  showSessionsChartPoint(Math.max(0, Math.min(index, chart.series.ordered.length - 1)));
+}
+
+function handleSessionsChartKeydown(event) {
+  const count = state.sessionsChart?.series.ordered.length || 0;
+  if (!count) return;
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  event.preventDefault();
+  const current = state.chartHoverIndex ?? 0;
+  const next = event.key === "Home"
+    ? 0
+    : event.key === "End"
+      ? count - 1
+      : Math.max(0, Math.min(count - 1, current + (event.key === "ArrowRight" ? 1 : -1)));
+  showSessionsChartPoint(next);
+}
+
+function hideSessionsChartTooltip() {
+  elements.chartTooltip.hidden = true;
+  elements.chartHoverMarker.setAttribute("opacity", "0");
 }
 
 function escapeHtml(value) {
@@ -2231,6 +2402,7 @@ function renderReplayStep(index, playSound = false) {
     const isHero = player.name === hand.hero;
     const positionLabel = getReplayPositionLabel(hand, player);
     const displayName = isHero ? player.name : positionLabel || "Rival";
+    const heroProfile = isHero ? getHeroProfile(hand) : null;
     const isButton = positionLabel === "BTN" || /button/i.test(player.position || "");
     const isActing = action?.player === player.name;
     const contribution = isActing ? getActionContribution(action) : 0;
@@ -2261,8 +2433,11 @@ function renderReplayStep(index, playSound = false) {
     const remaining = Number.isFinite(player.stack)
       ? money(player.stack - committed, hand.currency)
       : "Stack —";
+    const heroAvatar = heroProfile
+      ? `<span class="replay-hero-avatar" title="${escapeHtml(heroProfile.display_name)}">${profileAvatarContent(heroProfile, "replay-hero-avatar-image")}</span>`
+      : "";
     return `<div class="replay-seat${isHero ? " hero-seat" : ""}${isActing ? " active-seat" : ""}${/folds/i.test(lastAction?.action || "") ? " folded-seat" : ""}" style="--seat-x:${x.toFixed(1)}%;--seat-y:${y.toFixed(1)}%" data-player-index="${playerIndex}">
-      <div class="seat-name">${escapeHtml(displayName)}</div>
+      <div class="seat-heading">${heroAvatar}<div class="seat-name">${escapeHtml(displayName)}</div></div>
       ${isHero && positionLabel ? `<div class="seat-position">${escapeHtml(positionLabel)}</div>` : ""}
       ${isButton ? `<span class="seat-button" aria-label="Botón de dealer (BTN)" title="Botón de dealer (BTN)">D</span>` : ""}
       <div class="seat-stack">${escapeHtml(remaining)}</div>
@@ -2376,7 +2551,7 @@ elements.chatInput.addEventListener("keydown", event => {
 elements.chatMessages.addEventListener("click", event => {
   const button = event.target.closest("[data-chat-hand-id]");
   if (!button) return;
-  const hand = state.hands.find(item => item.id === button.dataset.chatHandId);
+  const hand = findSelectedHand(button.dataset.chatHandId);
   if (hand) showHand(hand);
   else showToast("Esa mano ya no está disponible en el grupo.");
 });
@@ -2434,19 +2609,19 @@ elements.handsBody.addEventListener("click", event => {
   const noteButton = event.target.closest("[data-hand-note-key]");
   if (noteButton) {
     event.stopPropagation();
-    const hand = state.hands.find(item => item.id === noteButton.dataset.handNoteKey);
+    const hand = findSelectedHand(noteButton.dataset.handNoteKey);
     if (hand) renderHandAnnotationDialog(hand);
     return;
   }
   const row = event.target.closest("tr[data-hand-id]");
-  const hand = row && state.hands.find(item => item.id === row.dataset.handId);
+  const hand = row && findSelectedHand(row.dataset.handId);
   if (hand) showHand(hand);
 });
 elements.handsBody.addEventListener("keydown", event => {
   if (!event.target.matches("tr[data-hand-id]")) return;
   if (event.key === "Enter" || event.key === " ") {
     event.preventDefault();
-    const hand = state.hands.find(item => item.id === event.target.dataset.handId);
+    const hand = findSelectedHand(event.target.dataset.handId);
     if (hand) showHand(hand);
   }
 });
@@ -2455,6 +2630,15 @@ elements.dialog.addEventListener("close", () => elements.dialog.removeEventListe
 elements.dialog.addEventListener("click", event => {
   if (event.target === elements.dialog) elements.dialog.close();
 });
+elements.chartExpand.addEventListener("click", showSessionsChartDialog);
+elements.chartDialogClose.addEventListener("click", () => elements.chartDialog.close());
+elements.chartDialog.addEventListener("click", event => {
+  if (event.target === elements.chartDialog) elements.chartDialog.close();
+});
+elements.chartInteraction.addEventListener("pointermove", handleSessionsChartPointer);
+elements.chartInteraction.addEventListener("pointerdown", handleSessionsChartPointer);
+elements.chartInteraction.addEventListener("pointerleave", hideSessionsChartTooltip);
+elements.chartInteraction.addEventListener("keydown", handleSessionsChartKeydown);
 elements.handAnnotationClose.addEventListener("click", () => elements.handAnnotationDialog.close());
 elements.handAnnotationDialog.addEventListener("close", () => {
   state.selectedAnnotationHand = null;

@@ -50,9 +50,9 @@ Después de guardar las variables, vuelve a desplegar. En Supabase, configura la
 
 ## Uso compartido
 
-Cada persona crea una cuenta. Una crea el grupo y comparte el código de invitación; la otra lo ingresa al iniciar sesión. Dentro del grupo, el selector de perfiles permite ver el dashboard de cada miembro o el total compartido. Si alguien importa una mano que otro miembro ya compartió, no se duplica en la lista del grupo y se atribuye también al perfil del nuevo importador.
+Cada persona crea una cuenta. Una crea el grupo y comparte el código de invitación; la otra lo ingresa al iniciar sesión. Dentro del grupo, el selector de perfiles permite ver el dashboard de cada miembro o el total compartido. Si alguien importa una mano que otro miembro ya compartió, no se duplica en la lista del grupo; se conserva aparte la versión subida por cada perfil para mostrar su resultado y sus acciones reales.
 
-La base usa Row Level Security: solo miembros del mismo grupo pueden leer sus manos y cada perfil solo puede quitar su propia atribución. Compartí el código de invitación únicamente con quienes quieras sumar al grupo.
+El resumen individual usa solo las manos subidas por ese perfil y conserva su propia copia del historial. En “Todos los perfiles”, la lista del grupo sigue mostrando una sola entrada por ID compartido. La base usa Row Level Security: solo miembros del mismo grupo pueden leer sus manos y cada perfil solo puede quitar sus propias cargas. Compartí el código de invitación únicamente con quienes quieras sumar al grupo.
 
 ### Habilitar el chat en un proyecto existente
 
@@ -62,7 +62,9 @@ Si el proyecto de Supabase ya estaba creado antes de agregar el chat, ejecuta [`
 
 Ejecuta [`supabase/profile-migration.sql`](./supabase/profile-migration.sql) desde **SQL Editor** para agregar los nicks de GGPoker y configurar el almacenamiento privado de avatares. Los perfiles y sus fotos solo son visibles para miembros del mismo grupo.
 
-Para que una misma mano pueda atribuirse a más de un miembro sin duplicarse en la lista compartida, ejecuta [`supabase/hand-ownership-migration.sql`](./supabase/hand-ownership-migration.sql) una vez desde **SQL Editor** antes de desplegar esta versión. La migración conserva las atribuciones existentes y prepara la limpieza individual. VPIP/PFR usan las acciones preflop de Hero; profit y posición se calculan con las manos atribuidas a cada cuenta. El nick de GGPoker del perfil es opcional e informativo. Los avatares aceptan JPG, PNG o WebP de hasta 2 MB.
+Para que una misma mano pueda atribuirse a más de un miembro sin duplicarse en la lista compartida, ejecuta [`supabase/hand-ownership-migration.sql`](./supabase/hand-ownership-migration.sql) una vez desde **SQL Editor** antes de desplegar esta versión. La migración conserva las atribuciones existentes y prepara la limpieza individual. VPIP/PFR usan las acciones preflop de Hero; profit y posición se calculan con las manos subidas por cada cuenta. El nick de GGPoker del perfil es opcional e informativo. Los avatares aceptan JPG, PNG o WebP de hasta 2 MB.
+
+Para que cada perfil conserve su propia versión de una mano con el mismo ID, ejecuta [`supabase/hand-upload-perspective-migration.sql`](./supabase/hand-upload-perspective-migration.sql) desde **SQL Editor** antes de desplegar el frontend actualizado. La migración conserva el historial canónico del grupo y crea copias individuales para las cargas originales. Las cargas antiguas que se atribuyeron a otros perfiles no guardaron su versión original: cada perfil afectado debe volver a importar su historial para recuperar sus resultados correctos. Las próximas importaciones guardarán la perspectiva individual y no duplicarán el ID en la lista general. Si usas análisis con Gemini, vuelve a desplegar `analyze-hand` para que también lea la versión del perfil seleccionado.
 
 Para agregar marcadores y notas compartidas a un proyecto existente, ejecuta [`supabase/hand-annotations-migration.sql`](./supabase/hand-annotations-migration.sql) desde **SQL Editor** antes de desplegar el frontend actualizado. Cada miembro puede editar sus propias anotaciones; todo el grupo puede leerlas.
 
