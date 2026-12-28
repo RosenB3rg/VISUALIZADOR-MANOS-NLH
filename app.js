@@ -247,9 +247,11 @@ async function fetchGroupHands() {
     uploadRows.push(...data);
     if (data.length < HANDS_PAGE_SIZE) break;
   }
+  const dbHandIds = new Map(state.hands.map(hand => [hand.id, hand.dbHandId]));
   state.handUploads = uploadRows.map(row => ({
     ...row.payload,
     id: row.hand_key,
+    dbHandId: dbHandIds.get(row.hand_key),
     uploadUserId: row.user_id,
     ownerIds: [row.user_id],
     ownerNames: [profileName(row.user_id)]
@@ -1029,7 +1031,7 @@ async function importFiles(files) {
       showToast(`${seen.toLocaleString("es-AR")} bloques detectados, pero no se pudo interpretar ninguna mano.`);
       return;
     }
-    const handsById = new Map(state.hands.map(hand => [hand.id, hand]));
+    const handsAlreadyInGroup = new Set(state.hands.map(hand => hand.id));
     const myUploads = new Set(state.handUploads
       .filter(hand => hand.uploadUserId === state.user.id)
       .map(hand => hand.id));
@@ -1044,12 +1046,11 @@ async function importFiles(files) {
         continue;
       }
       importedIds.add(hand.id);
-      const existingHand = handsById.get(hand.id);
       if (myUploads.has(hand.id)) {
         alreadyOwned++;
         continue;
       }
-      if (existingHand) alreadyInGroup++;
+      if (handsAlreadyInGroup.has(hand.id)) alreadyInGroup++;
       unique.push(hand);
     }
     if (!unique.length) {
@@ -1107,14 +1108,11 @@ function boardMarkup(hand, compact = true) {
 
 function getProfileHands() {
   const profileId = elements.profileFilter.value;
-  return profileId === "all"
-    ? state.hands
-    : state.handUploads.filter(hand => hand.uploadUserId === profileId);
+  return state.handUploads.filter(hand => hand.uploadUserId === profileId);
 }
 
 function findSelectedHand(handKey) {
-  const selectedHand = getProfileHands().find(hand => hand.id === handKey);
-  return selectedHand || state.hands.find(hand => hand.id === handKey) || null;
+  return getProfileHands().find(hand => hand.id === handKey) || null;
 }
 
 function getTableMaxPlayers(hand) {
@@ -1123,9 +1121,9 @@ function getTableMaxPlayers(hand) {
   return tableSize ? Number(tableSize[1]) : null;
 }
 
-function updateTableSizeFilter() {
+function updateTableSizeFilter(profileHands) {
   const selectedSize = elements.tableSizeFilter.value;
-  const sizes = [...new Set(state.hands.map(getTableMaxPlayers).filter(Number.isInteger))].sort((a, b) => a - b);
+  const sizes = [...new Set(profileHands.map(getTableMaxPlayers).filter(Number.isInteger))].sort((a, b) => a - b);
   elements.tableSizeFilter.innerHTML = `<option value="all">Todas las mesas</option>${sizes
     .map(size => `<option value="${size}">${size}-max</option>`)
     .join("")}`;
@@ -1326,8 +1324,9 @@ function toggleHandMarker(handKey, markerId) {
 
 function render() {
   renderProfiles();
-  updateTableSizeFilter();
-  const profileHands = getPeriodHands(getProfileHands());
+  const selectedProfileHands = getProfileHands();
+  updateTableSizeFilter(selectedProfileHands);
+  const profileHands = getPeriodHands(selectedProfileHands);
   const validProfits = profileHands.map(hand => hand.profit).filter(Number.isFinite);
   const total = validProfits.reduce((sum, value) => sum + value, 0);
   const currency = profileHands[0]?.currency || "$";
@@ -1359,7 +1358,7 @@ function render() {
   if (period !== "all" && !hands.length) {
     document.querySelector("#empty-state-title").textContent = "No hay manos en este período";
     document.querySelector("#empty-state-copy").textContent = "Probá elegir otra fecha o un período más amplio.";
-  } else if (elements.profileFilter.value !== "all" && !profileHands.length) {
+  } else if (!profileHands.length) {
     document.querySelector("#empty-state-title").textContent = "Este perfil todavía no tiene sus propias manos";
     document.querySelector("#empty-state-copy").textContent = "Importá el historial de este jugador para ver su resultado real. Las manos de otros perfiles no se cuentan aquí.";
   } else {
@@ -1369,9 +1368,7 @@ function render() {
   elements.handsBody.innerHTML = hands.map(hand => {
     const profitClass = hand.profit === null ? "neutral" : hand.profit > 0 ? "positive" : hand.profit < 0 ? "negative" : "neutral";
     const profileId = elements.profileFilter.value;
-    const ownerLabel = profileId === "all"
-      ? hand.ownerNames.length > 1 ? `Compartida por ${hand.ownerNames.length} perfiles` : hand.ownerNames[0] || "Miembro"
-      : state.profiles.find(profile => profile.id === profileId)?.display_name || "Miembro";
+    const ownerLabel = state.profiles.find(profile => profile.id === profileId)?.display_name || "Miembro";
     return `<tr data-hand-id="${escapeHtml(hand.id)}" tabindex="0" aria-label="Ver mano ${escapeHtml(hand.id)}">
       <td><span class="hand-id">#${escapeHtml(hand.id.slice(0, 14))}</span><span class="hand-sub">${escapeHtml(ownerLabel)} · ${escapeHtml(hand.hero || "Hero no identificado")}</span></td>
       <td class="date-cell">${escapeHtml(formatDate(hand.date))}</td>
@@ -1398,7 +1395,7 @@ function renderChat(scrollToBottom = false) {
       const handReference = message.hand_key
         ? linkedHand
           ? `<button class="chat-hand-link" type="button" data-chat-hand-id="${escapeHtml(message.hand_key)}">♠ Mano #${escapeHtml(message.hand_key.slice(0, 14))} · ${escapeHtml(linkedHand.table || "Abrir revisión")}</button>`
-          : `<span class="chat-hand-missing">Mano #${escapeHtml(message.hand_key.slice(0, 14))} ya no está disponible</span>`
+          : `<span class="chat-hand-missing">Mano #${escapeHtml(message.hand_key.slice(0, 14))}: elegí el perfil que la subió para verla</span>`
         : "";
       const timestamp = new Intl.DateTimeFormat("es-AR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })
         .format(new Date(message.created_at));
@@ -1411,9 +1408,10 @@ function renderChat(scrollToBottom = false) {
     }).join("");
   }
 
-  const selectedHand = state.hands.find(hand => hand.id === state.chatHandKey);
+  const profileHands = getProfileHands();
+  const selectedHand = profileHands.find(hand => hand.id === state.chatHandKey);
   if (state.chatHandKey && !selectedHand) state.chatHandKey = "";
-  elements.chatHand.innerHTML = `<option value="">Sin mano vinculada</option>${[...state.hands]
+  elements.chatHand.innerHTML = `<option value="">Sin mano vinculada</option>${[...profileHands]
     .sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0))
     .map(hand => `<option value="${escapeHtml(hand.id)}">#${escapeHtml(hand.id.slice(0, 14))} · ${escapeHtml(hand.table || "Mesa")}</option>`)
     .join("")}`;
@@ -1583,10 +1581,15 @@ function profileMetric(label, value, detail = "") {
 
 function renderProfiles() {
   const selectedProfile = elements.profileFilter.value;
-  elements.profileFilter.innerHTML = `<option value="all">Todos los perfiles</option>${state.profiles
+  elements.profileFilter.innerHTML = state.profiles
     .map(profile => `<option value="${escapeHtml(profile.id)}">${escapeHtml(profile.display_name)}</option>`)
-    .join("")}`;
-  elements.profileFilter.value = state.profiles.some(profile => profile.id === selectedProfile) ? selectedProfile : "all";
+    .join("");
+  const defaultProfileId = state.profiles.some(profile => profile.id === state.user?.id)
+    ? state.user.id
+    : state.profiles[0]?.id || "";
+  elements.profileFilter.value = state.profiles.some(profile => profile.id === selectedProfile)
+    ? selectedProfile
+    : defaultProfileId;
   const ownProfile = state.profiles.find(profile => profile.id === state.user?.id);
   if (ownProfile) elements.accountAvatar.innerHTML = profileAvatarContent(ownProfile, "avatar-image");
   elements.profilesGrid.innerHTML = state.profiles.length

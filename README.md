@@ -50,9 +50,9 @@ Después de guardar las variables, vuelve a desplegar. En Supabase, configura la
 
 ## Uso compartido
 
-Cada persona crea una cuenta. Una crea el grupo y comparte el código de invitación; la otra lo ingresa al iniciar sesión. Dentro del grupo, el selector de perfiles permite ver el dashboard de cada miembro o el total compartido. Si alguien importa una mano que otro miembro ya compartió, no se duplica en la lista del grupo; se conserva aparte la versión subida por cada perfil para mostrar su resultado y sus acciones reales.
+Cada persona crea una cuenta. Una crea el grupo y comparte el código de invitación; la otra lo ingresa al iniciar sesión. El selector muestra las manos de un solo perfil por vez y abre por defecto el perfil de quien inició sesión; no hay una vista que mezcle las manos de todos. Si alguien importa una mano que otro miembro ya compartió, no se duplica en la lista del grupo; se conserva aparte la versión subida por cada perfil para mostrar su resultado y sus acciones reales.
 
-El resumen individual usa solo las manos subidas por ese perfil y conserva su propia copia del historial. En “Todos los perfiles”, la lista del grupo sigue mostrando una sola entrada por ID compartido. La base usa Row Level Security: solo miembros del mismo grupo pueden leer sus manos y cada perfil solo puede quitar sus propias cargas. Compartí el código de invitación únicamente con quienes quieras sumar al grupo.
+El resumen, el gráfico y el análisis de IA usan únicamente las manos subidas por el perfil seleccionado. Los duplicados se detectan por perfil: un ID subido por otro miembro no impide que este miembro importe y analice su propia versión. La base usa Row Level Security: solo miembros del mismo grupo pueden leer sus manos y cada perfil solo puede quitar sus propias cargas. Compartí el código de invitación únicamente con quienes quieras sumar al grupo.
 
 ### Habilitar el chat en un proyecto existente
 
