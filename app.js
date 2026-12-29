@@ -109,8 +109,6 @@ const elements = {
   sessionsChartStart: document.querySelector("#sessions-chart-start"),
   sessionsChartEnd: document.querySelector("#sessions-chart-end"),
   sessionsChartEmpty: document.querySelector("#sessions-chart-empty"),
-  chartTotal: document.querySelector("#chart-total"),
-  chartPeriodTag: document.querySelector("#chart-period-tag"),
   chartExpand: document.querySelector("#expand-sessions-chart"),
   chartDialog: document.querySelector("#sessions-chart-dialog"),
   chartDialogClose: document.querySelector("#close-sessions-chart"),
@@ -1332,7 +1330,6 @@ function render() {
   const currency = profileHands[0]?.currency || "$";
   const bbStats = calculateBbPer100(profileHands);
   const period = elements.periodFilter.value;
-  const periodLabels = { all: "GLOBAL", day: "DÍA", week: "SEMANA", month: "MES", year: "AÑO" };
   const periodCaptions = {
     all: "En todas tus sesiones",
     day: "En el día seleccionado",
@@ -1346,10 +1343,7 @@ function render() {
   elements.bbPer100.textContent = formatBbPer100(bbStats.value);
   elements.bbPer100.className = `stat-value ${bbStats.value > 0 ? "profit positive" : bbStats.value < 0 ? "profit negative" : ""}`;
   elements.bbPer100Hands.textContent = `${bbStats.hands.toLocaleString("es-AR")} manos válidas`;
-  elements.chartTotal.textContent = money(total, currency);
-  elements.chartPeriodTag.textContent = periodLabels[period] || "GLOBAL";
   elements.profitPeriodCaption.textContent = periodCaptions[period] || periodCaptions.all;
-  renderChart(profileHands);
   renderSessionsChart(profileHands, currency, periodCaptions[period] || periodCaptions.all);
   const hands = getVisibleHands(profileHands);
   elements.handCount.textContent = `${profileHands.length} ${profileHands.length === 1 ? "mano" : "manos"}`;
@@ -1910,17 +1904,6 @@ function getChartPoints(series, width, height) {
   });
 }
 
-function renderChart(hands) {
-  const series = cumulativeProfitSeries(hands);
-  setChartPaths(
-    series,
-    250,
-    56,
-    document.querySelector("#chart-line"),
-    document.querySelector("#chart-fill")
-  );
-}
-
 function renderSessionsChart(hands, currency, periodCaption) {
   const series = cumulativeProfitSeries(hands);
   state.sessionsChart = { series, currency, periodCaption };
@@ -2074,7 +2057,7 @@ function showHand(hand) {
     <div class="replay-layout">
       <section class="replay-stage" aria-label="Mesa de poker">
         <div class="poker-table">
-          <div class="table-rail"><div class="replay-pot" id="replay-pot"></div><div class="replay-board" id="board-view"></div><div class="replay-seats" id="replay-seats"></div></div>
+          <div class="table-rail"><div class="table-brand" aria-hidden="true">river<span>.</span></div><div class="replay-pot" id="replay-pot"></div><div class="replay-board" id="board-view"></div><div class="replay-seats" id="replay-seats"></div></div>
         </div>
         <div class="replay-now"><span class="replay-street" id="replay-street"></span><span id="replay-current"></span></div>
       </section>
@@ -2372,9 +2355,7 @@ function renderReplayStep(index, playSound = false) {
   const boardCounts = { Preflop: 0, FLOP: 3, TURN: 4, RIVER: 5, Showdown: 5 };
   const board = hand.boardCards || [];
   const visibleCount = Math.min(boardCounts[street] ?? 0, board.length);
-  document.querySelector("#board-view").innerHTML = board.length
-    ? Array.from({ length: 5 }, (_, cardIndex) => cardIndex < visibleCount ? cardMarkup(board[cardIndex]) : cardMarkup("??", "dim")).join("")
-    : `<span class="cards-ellipsis">Board no disponible</span>`;
+  document.querySelector("#board-view").innerHTML = board.slice(0, visibleCount).map(card => cardMarkup(card)).join("");
   const pot = state.selectedActionIndex === actions.length - 1 && hand.pot !== null
     ? hand.pot
     : actionsThroughStep.reduce((sum, item) => sum + getActionContribution(item), 0);
@@ -2429,22 +2410,21 @@ function renderReplayStep(index, playSound = false) {
     const holeCards = isHero ? heroCards : revealedCards.get(player.name) || [];
     const cards = holeCards.length
       ? holeCards.map(card => cardMarkup(card)).join("")
-      : `${cardMarkup("??", "dim")}${cardMarkup("??", "dim")}`;
+      : `<span class="playing-card card-back" aria-label="Carta oculta"></span><span class="playing-card card-back" aria-label="Carta oculta"></span>`;
     const committed = actionsThroughStep
       .filter(item => item.player === player.name)
       .reduce((sum, item) => sum + getActionContribution(item) - getActionPayout(item), 0);
     const remaining = Number.isFinite(player.stack)
       ? money(player.stack - committed, hand.currency)
       : "Stack —";
-    const heroAvatar = heroProfile
+    const seatAvatar = heroProfile
       ? `<span class="replay-hero-avatar" title="${escapeHtml(heroProfile.display_name)}">${profileAvatarContent(heroProfile, "replay-hero-avatar-image")}</span>`
-      : "";
+      : `<span class="replay-seat-avatar" aria-hidden="true">${escapeHtml((isHero ? player.name : positionLabel || "Rival").trim().slice(0, 2).toUpperCase())}</span>`;
     return `<div class="replay-seat${isHero ? " hero-seat" : ""}${isActing ? " active-seat" : ""}${/folds/i.test(lastAction?.action || "") ? " folded-seat" : ""}" style="--seat-x:${x.toFixed(1)}%;--seat-y:${y.toFixed(1)}%" data-player-index="${playerIndex}">
-      <div class="seat-heading">${heroAvatar}<div class="seat-name">${escapeHtml(displayName)}</div></div>
-      ${isHero && positionLabel ? `<div class="seat-position">${escapeHtml(positionLabel)}</div>` : ""}
+      <div class="seat-cards">${cards}</div>
+      <div class="seat-heading">${seatAvatar}<div class="seat-details"><div class="seat-name">${escapeHtml(displayName)}</div>${isHero && positionLabel ? `<div class="seat-position">${escapeHtml(positionLabel)}</div>` : ""}</div></div>
       ${isButton ? `<span class="seat-button" aria-label="Botón de dealer (BTN)" title="Botón de dealer (BTN)">D</span>` : ""}
       <div class="seat-stack">${escapeHtml(remaining)}</div>
-      <div class="seat-cards">${cards}</div>
       ${betStack}
       ${actionBadge}
       ${lastAction && !isActing && !streetContribution ? `<div class="seat-last-action">${escapeHtml(lastAction.action)}</div>` : ""}
